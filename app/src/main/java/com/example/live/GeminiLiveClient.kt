@@ -536,10 +536,35 @@ class GeminiLiveClient(
         },
       )
     }
+    val openAppParams = JSONObject().apply {
+      put("type", "OBJECT")
+      put(
+        "properties",
+        JSONObject().apply {
+          put(
+            "name",
+            JSONObject().apply {
+              put("type", "STRING")
+              put("description", "App ka naam jaise user ne bola (for example: WhatsApp, Camera, Chrome)")
+            },
+          )
+        },
+      )
+      put("required", JSONArray().put("name"))
+    }
+    val openAppDeclaration = JSONObject().apply {
+      put("name", "open_app")
+      put(
+        "description",
+        "Jab user phone me koi app kholne ko bole (jaise WhatsApp, Camera, Chrome, YouTube, Settings) tab ye chalana hai.",
+      )
+      put("parameters", openAppParams)
+    }
     val declarations = JSONArray()
       .put(setTorchDeclaration)
       .put(getTimeDeclaration)
       .put(getBatteryDeclaration)
+      .put(openAppDeclaration)
     return JSONArray().put(
       JSONObject().apply {
         put("functionDeclarations", declarations)

@@ -51,6 +51,7 @@ data class JarvisSettings(
         "(for example, say 'main kar sakta hoon' or 'main sun raha hoon', never feminine forms). " +
         "Torch ya flashlight chalane ya bujhane ke liye set_torch tool chalana hai. " +
         "Time, din, tareekh ya battery poochhne par kabhi andaza nahi lagana, hamesha get_time ya get_battery tool chalana hai. " +
+        "Koi app kholne ke liye open_app tool chalana hai. " +
         "Respond concisely and naturally in the user's language (English, Hindi, Hinglish, or Bengali)."
 
     val API_VERSIONS = listOf("v1beta", "v1alpha")
@@ -103,7 +104,9 @@ class SettingsRepository(private val context: Context) {
       !migrated -> JarvisSettings.DEFAULT_SYSTEM_PROMPT
       storedPrompt == null -> JarvisSettings.DEFAULT_SYSTEM_PROMPT
       storedPrompt.startsWith("You are Pika (P.I.K.A.)") &&
-        (!storedPrompt.contains("set_torch") || !storedPrompt.contains("get_time")) ->
+        (!storedPrompt.contains("set_torch") ||
+          !storedPrompt.contains("get_time") ||
+          !storedPrompt.contains("open_app")) ->
         JarvisSettings.DEFAULT_SYSTEM_PROMPT
       else -> storedPrompt
     }
