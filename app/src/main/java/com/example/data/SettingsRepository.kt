@@ -36,9 +36,9 @@ data class JarvisSettings(
   val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
   val showRawErrors: Boolean = true,
   val echoGuardEnabled: Boolean = true,
-  val vadSensitivity: VadSensitivity = VadSensitivity.LOW,
+  val vadSensitivity: VadSensitivity = VadSensitivity.HIGH,
   val vadSilenceDurationMs: Int = DEFAULT_VAD_SILENCE_MS,
-  val vadAllowInterruption: Boolean = false,
+  val vadAllowInterruption: Boolean = true,
 ) {
   companion object {
     const val DEFAULT_VOICE = "Orus"
@@ -92,10 +92,12 @@ class SettingsRepository(private val context: Context) {
     val VAD_SENSITIVITY = stringPreferencesKey("vad_sensitivity")
     val VAD_SILENCE_MS = intPreferencesKey("vad_silence_ms")
     val VAD_ALLOW_INTERRUPTION = booleanPreferencesKey("vad_allow_interruption")
+    val AUDIO_DEFAULTS_MIGRATED_V2 = booleanPreferencesKey("audio_defaults_migrated_v2")
   }
 
   val settingsFlow: Flow<JarvisSettings> = context.jarvisDataStore.data.map { prefs ->
     val migrated = prefs[Keys.MALE_VOICE_MIGRATED] ?: false
+    val audioV2Migrated = prefs[Keys.AUDIO_DEFAULTS_MIGRATED_V2] ?: false
     val storedVoice = prefs[Keys.VOICE_NAME]?.takeIf { it.isNotBlank() }
     val effectiveVoice = when {
       !migrated -> JarvisSettings.DEFAULT_VOICE
@@ -117,12 +119,22 @@ class SettingsRepository(private val context: Context) {
       else -> storedPrompt
     }
 
-    val vadSensitivity = prefs[Keys.VAD_SENSITIVITY]?.let { name ->
-      VadSensitivity.entries.firstOrNull { it.name == name }
-    } ?: VadSensitivity.LOW
+    val vadSensitivity = if (!audioV2Migrated) {
+      VadSensitivity.HIGH
+    } else {
+      prefs[Keys.VAD_SENSITIVITY]?.let { name ->
+        VadSensitivity.entries.firstOrNull { it.name == name }
+      } ?: VadSensitivity.HIGH
+    }
 
     val silenceMs = prefs[Keys.VAD_SILENCE_MS]?.takeIf { it in 200..2500 }
       ?: JarvisSettings.DEFAULT_VAD_SILENCE_MS
+
+    val allowInterruption = if (!audioV2Migrated) {
+      true
+    } else {
+      prefs[Keys.VAD_ALLOW_INTERRUPTION] ?: true
+    }
 
     JarvisSettings(
       apiKey = prefs[Keys.API_KEY].orEmpty(),
@@ -134,7 +146,7 @@ class SettingsRepository(private val context: Context) {
       echoGuardEnabled = prefs[Keys.ECHO_GUARD_ENABLED] ?: true,
       vadSensitivity = vadSensitivity,
       vadSilenceDurationMs = silenceMs,
-      vadAllowInterruption = prefs[Keys.VAD_ALLOW_INTERRUPTION] ?: false,
+      vadAllowInterruption = allowInterruption,
     )
   }
 
@@ -168,6 +180,7 @@ class SettingsRepository(private val context: Context) {
       prefs[Keys.SHOW_RAW_ERRORS] = showRawErrors
       prefs[Keys.ECHO_GUARD_ENABLED] = echoGuardEnabled
       prefs[Keys.MALE_VOICE_MIGRATED] = true
+      prefs[Keys.AUDIO_DEFAULTS_MIGRATED_V2] = true
       prefs[Keys.VAD_SENSITIVITY] = vadSensitivity.name
       prefs[Keys.VAD_SILENCE_MS] = vadSilenceDurationMs
       prefs[Keys.VAD_ALLOW_INTERRUPTION] = vadAllowInterruption

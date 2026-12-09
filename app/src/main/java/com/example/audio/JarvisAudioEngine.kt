@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -24,11 +25,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 private const val TAG = "JarvisAudioEngine"
 private const val ECHO_TAIL_COOLDOWN_MS = 300L
-private const val PLAYBACK_BARGE_IN_THRESHOLD = 0.24f
+private const val PLAYBACK_BARGE_IN_THRESHOLD = 0.12f
 
 class JarvisAudioEngine(context: Context) {
 
@@ -39,14 +41,15 @@ class JarvisAudioEngine(context: Context) {
   private var audioRecord: AudioRecord? = null
   private var echoCanceler: AcousticEchoCanceler? = null
   private var noiseSuppressor: NoiseSuppressor? = null
+  private var gainControl: AutomaticGainControl? = null
   private var captureJob: Job? = null
 
   private var audioTrack: AudioTrack? = null
   private var playbackJob: Job? = null
   private val playbackChannel = Channel<ByteArray>(capacity = Channel.UNLIMITED)
 
-  private var previousAudioMode: Int = AudioManager.MODE_NORMAL
   private var audioRoutingConfigured = false
+  private var audioFocusRequest: AudioFocusRequest? = null
 
   @Volatile
   var isMuted: Boolean = false
@@ -55,7 +58,7 @@ class JarvisAudioEngine(context: Context) {
   var echoGuardEnabled: Boolean = true
 
   @Volatile
-  var vadNoiseGateThreshold: Float = 0.032f
+  var vadNoiseGateThreshold: Float = 0.012f
 
   @Volatile
   var isSpeakerOn: Boolean = true
@@ -85,9 +88,9 @@ class JarvisAudioEngine(context: Context) {
     lastAudioChunkReceivedMs = 0L
 
     configureAudioRouting(speakerOn)
-    val recordSessionId = startCapture(onAudioCaptured, onInputLevel, onError)
-    if (recordSessionId != null) {
-      startPlayback(recordSessionId, onOutputLevel, onPlaybackActiveChanged)
+    val captureStarted = startCapture(onAudioCaptured, onInputLevel, onError)
+    if (captureStarted) {
+      startPlayback(onOutputLevel, onPlaybackActiveChanged)
     }
   }
 
@@ -139,6 +142,12 @@ class JarvisAudioEngine(context: Context) {
     noiseSuppressor = null
 
     try {
+      gainControl?.release()
+    } catch (_: Exception) {
+    }
+    gainControl = null
+
+    try {
       audioRecord?.let { rec ->
         if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
           rec.stop()
@@ -177,14 +186,14 @@ class JarvisAudioEngine(context: Context) {
     onAudioCaptured: (ByteArray) -> Unit,
     onInputLevel: (Float) -> Unit,
     onError: (String) -> Unit,
-  ): Int? {
+  ): Boolean {
     val sampleRate = 16_000
     val channelConfig = AudioFormat.CHANNEL_IN_MONO
     val audioFormat = AudioFormat.ENCODING_PCM_16BIT
     val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
     if (minBuffer <= 0) {
       onError("Microphone initialization failed on this device.")
-      return null
+      return false
     }
     val bufferSize = maxOf(minBuffer * 2, 4096)
     val chunkSizeBytes = 1280 // 40ms @ 16kHz 16-bit mono
@@ -200,33 +209,29 @@ class JarvisAudioEngine(context: Context) {
     } catch (e: Exception) {
       Log.e(TAG, "AudioRecord creation failed", e)
       onError(e.localizedMessage ?: "Unable to access microphone.")
-      return null
+      return false
     }
 
     if (recorder.state != AudioRecord.STATE_INITIALIZED) {
       recorder.release()
       onError("Microphone could not be initialized.")
-      return null
+      return false
     }
 
     audioRecord = recorder
-    val sessionId = recorder.audioSessionId
-    attachAudioEffects(sessionId)
+    attachAudioEffects(recorder.audioSessionId)
 
     try {
       recorder.startRecording()
     } catch (e: Exception) {
       Log.e(TAG, "startRecording failed", e)
       onError(e.localizedMessage ?: "Unable to start recording.")
-      return null
+      return false
     }
 
     captureJob = scope.launch {
       val buffer = ByteArray(chunkSizeBytes)
       val silenceBytes = ByteArray(chunkSizeBytes)
-      var lastVoiceDetectedMs = 0L
-      val speechHangoverMs = 400L
-      val silenceTailMs = 1500L
 
       while (isActive) {
         val read = recorder.read(buffer, 0, buffer.size)
@@ -236,42 +241,24 @@ class JarvisAudioEngine(context: Context) {
             !isHeadsetConnected()
 
           if (isMuted) {
-            lastVoiceDetectedMs = 0L
             onInputLevel(0f)
           } else {
             val rms = computeNormalizedRms(buffer, read)
-            val now = SystemClock.elapsedRealtime()
             val zeroFrame = if (read == silenceBytes.size) silenceBytes else ByteArray(read)
 
             if (gateForEcho) {
               if (rms >= PLAYBACK_BARGE_IN_THRESHOLD) {
-                lastVoiceDetectedMs = now
                 onInputLevel(rms)
                 onAudioCaptured(buffer.copyOf(read))
               } else {
-                lastVoiceDetectedMs = 0L
                 onInputLevel(0f)
                 onAudioCaptured(zeroFrame)
               }
             } else {
-              if (rms >= vadNoiseGateThreshold) {
-                lastVoiceDetectedMs = now
-              }
-              val sinceSpeech = now - lastVoiceDetectedMs
-              when {
-                lastVoiceDetectedMs > 0L && sinceSpeech <= speechHangoverMs -> {
-                  onInputLevel(rms)
-                  onAudioCaptured(buffer.copyOf(read))
-                }
-                lastVoiceDetectedMs > 0L && sinceSpeech <= speechHangoverMs + silenceTailMs -> {
-                  // Send clean zeroed silence frames so server VAD detects end-of-turn cleanly
-                  onInputLevel(0f)
-                  onAudioCaptured(zeroFrame)
-                }
-                else -> {
-                  onInputLevel(0f)
-                }
-              }
+              // Always stream full mic frames when Pika is not speaking so Gemini Live's
+              // server-side VAD never misses quiet speech or clipped word openings.
+              onInputLevel(if (rms >= vadNoiseGateThreshold) rms else rms * 0.35f)
+              onAudioCaptured(buffer.copyOf(read))
             }
           }
         } else if (read < 0) {
@@ -282,11 +269,10 @@ class JarvisAudioEngine(context: Context) {
       onInputLevel(0f)
     }
 
-    return sessionId
+    return true
   }
 
   private fun startPlayback(
-    sharedSessionId: Int,
     onOutputLevel: (Float) -> Unit,
     onPlaybackActiveChanged: (Boolean) -> Unit,
   ) {
@@ -311,13 +297,14 @@ class JarvisAudioEngine(context: Context) {
           .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
           .build(),
       )
-      .setBufferSizeInBytes(minBuffer * 2)
+      .setBufferSizeInBytes(minBuffer * 4)
       .setTransferMode(AudioTrack.MODE_STREAM)
-      .setSessionId(sharedSessionId)
       .build()
 
     audioTrack = track
     track.play()
+    // Re-apply speaker routing once the active VOICE_COMMUNICATION stream starts
+    applySpeakerRouting(isSpeakerOn)
 
     playbackJob = scope.launch {
       var active = false
@@ -339,27 +326,28 @@ class JarvisAudioEngine(context: Context) {
         }
         totalFramesWritten += (offset / 2).toLong()
 
-        // Wait until AudioTrack buffer drains + echo tail cooldown whenever queue empties
-        while (isActive && playbackChannel.isEmpty) {
-          val playedFrames = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-          val hwDrained = playedFrames >= totalFramesWritten
-          val elapsedSinceChunk = SystemClock.elapsedRealtime() - lastAudioChunkReceivedMs
-          if (hwDrained && elapsedSinceChunk >= ECHO_TAIL_COOLDOWN_MS) {
-            break
+        // Only wait for HW drain + 300ms echo tail once all queued chunks are written
+        if (playbackChannel.isEmpty) {
+          while (isActive && playbackChannel.isEmpty) {
+            val playedFrames = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            val hwDrained = playedFrames >= totalFramesWritten
+            val elapsedSinceChunk = SystemClock.elapsedRealtime() - lastAudioChunkReceivedMs
+            if (hwDrained && elapsedSinceChunk >= ECHO_TAIL_COOLDOWN_MS) {
+              break
+            }
+            if (elapsedSinceChunk >= ECHO_TAIL_COOLDOWN_MS + 600L) {
+              // Safety cap if playbackHeadPosition lags on a vendor HAL
+              break
+            }
+            delay(15)
           }
-          if (elapsedSinceChunk >= ECHO_TAIL_COOLDOWN_MS + 700L) {
-            // Safety cap if playbackHeadPosition lags on a vendor HAL
-            break
-          }
-          delay(35)
-          if (!playbackChannel.isEmpty) break
-        }
 
-        if (playbackChannel.isEmpty && isActive) {
-          active = false
-          isPlaybackOrTailActive = false
-          onOutputLevel(0f)
-          onPlaybackActiveChanged(false)
+          if (playbackChannel.isEmpty && isActive) {
+            active = false
+            isPlaybackOrTailActive = false
+            onOutputLevel(0f)
+            onPlaybackActiveChanged(false)
+          }
         }
       }
       isPlaybackOrTailActive = false
@@ -391,10 +379,7 @@ class JarvisAudioEngine(context: Context) {
         noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
       }
       if (AutomaticGainControl.isAvailable()) {
-        AutomaticGainControl.create(sessionId)?.apply {
-          enabled = false
-          release()
-        }
+        gainControl = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
       }
     } catch (e: Exception) {
       Log.w(TAG, "AudioEffect setup skipped", e)
@@ -403,12 +388,53 @@ class JarvisAudioEngine(context: Context) {
 
   private fun configureAudioRouting(speakerOn: Boolean) {
     try {
-      previousAudioMode = audioManager.mode
+      requestCommAudioFocus()
       audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
       audioRoutingConfigured = true
+      ensureAudibleCallStreamVolume()
       applySpeakerRouting(speakerOn)
     } catch (e: Exception) {
       Log.w(TAG, "AudioManager routing failed", e)
+    }
+  }
+
+  private fun ensureAudibleCallStreamVolume() {
+    try {
+      val maxCall = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+      val currentCall = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+      if (maxCall > 0 && currentCall <= 1) {
+        val audibleTarget = (maxCall * 0.7f).roundToInt().coerceIn(1, maxCall)
+        audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, audibleTarget, 0)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "ensureAudibleCallStreamVolume skipped", e)
+    }
+  }
+
+  private fun requestCommAudioFocus() {
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+          .setAudioAttributes(
+            AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+              .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+              .build(),
+          )
+          .setAcceptsDelayedFocusGain(false)
+          .build()
+        audioFocusRequest = req
+        audioManager.requestAudioFocus(req)
+      } else {
+        @Suppress("DEPRECATION")
+        audioManager.requestAudioFocus(
+          null,
+          AudioManager.STREAM_VOICE_CALL,
+          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+        )
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "requestAudioFocus skipped", e)
     }
   }
 
@@ -416,7 +442,9 @@ class JarvisAudioEngine(context: Context) {
   private fun applySpeakerRouting(speakerOn: Boolean) {
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        if (speakerOn) {
+        if (isHeadsetConnected()) {
+          audioManager.clearCommunicationDevice()
+        } else if (speakerOn) {
           val speakerDevice = audioManager.availableCommunicationDevices
             .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
           if (speakerDevice != null) {
@@ -432,7 +460,7 @@ class JarvisAudioEngine(context: Context) {
           }
         }
       } else {
-        audioManager.isSpeakerphoneOn = speakerOn
+        audioManager.isSpeakerphoneOn = speakerOn && !isHeadsetConnected()
       }
     } catch (e: Exception) {
       Log.w(TAG, "applySpeakerRouting failed", e)
@@ -449,6 +477,12 @@ class JarvisAudioEngine(context: Context) {
         audioManager.isSpeakerphoneOn = false
       }
       audioManager.mode = AudioManager.MODE_NORMAL
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        audioFocusRequest = null
+      } else {
+        audioManager.abandonAudioFocus(null)
+      }
     } catch (e: Exception) {
       Log.w(TAG, "restoreAudioRouting failed", e)
     } finally {
