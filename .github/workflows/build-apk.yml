@@ -46,8 +46,12 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          add-job-summary: "on-failure"
 
       - name: Build Debug APK
+        env:
+          GRADLE_ACTIONS_SKIP_BUILD_RESULT_CAPTURE: "true"
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon
@@ -68,3 +72,15 @@ jobs:
               --title "Pika AI (Latest APK)" \
               --notes "Direct APK download (no ZIP extraction needed). Tap Pika-latest.apk below in Chrome to download and install directly."
           fi
+
+      - name: Add Direct Phone Download Link to Run Summary
+        run: |
+          {
+            echo "## Pika APK Ready for Direct Phone Download"
+            echo ""
+            echo "Tap the link below in Chrome to download **Pika-latest.apk** directly (no ZIP extraction):"
+            echo ""
+            echo "**[Download Pika-latest.apk](https://github.com/${{ github.repository }}/releases/latest/download/Pika-latest.apk)**"
+            echo ""
+            echo "Releases Page: https://github.com/${{ github.repository }}/releases/tag/latest"
+          } >> "$GITHUB_STEP_SUMMARY"

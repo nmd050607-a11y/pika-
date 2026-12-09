@@ -4,18 +4,15 @@ Real-time bidirectional voice AI assistant for Android built with Jetpack Compos
 
 ## Direct APK Download from GitHub (No ZIP Extraction Needed)
 
-1. Push this project to your GitHub repository (using **Settings → Push to GitHub** in AI Studio).
-2. GitHub Actions (`.github/workflows/build-apk.yml`) automatically builds `Pika-latest.apk` in ~2 minutes.
-3. Open your GitHub repository in **Chrome** on your phone:
-   - Go to the **Releases** section and tap **`Pika-latest.apk`**, **or**
-   - Open this direct link in Chrome (replace `YOUR_USERNAME/YOUR_REPO`):
-     ```text
-     https://github.com/YOUR_USERNAME/YOUR_REPO/releases/latest/download/Pika-latest.apk
-     ```
-4. Chrome will download **`Pika-latest.apk`** directly (no `.zip` file to extract). Tap it to install!
+1. Push updates to GitHub (or wait ~1–2 minutes for the **Build Pika APK** workflow to finish).
+2. Open this direct link in **Chrome** on your phone to download **`Pika-latest.apk`** without any `.zip` extraction:
+   - https://github.com/nmd050607-a11y/pika-/releases/latest/download/Pika-latest.apk
+3. Or tap the download link right inside the **GitHub Actions Run Summary**, or open the **Releases** page:
+   - https://github.com/nmd050607-a11y/pika-/releases/tag/latest
+4. Tap **`Pika-latest.apk`** in Chrome Downloads to install on your phone!
 
 ## First-Time App Setup
 
-1. Open **Pika** and tap the **Settings** (gear) button in the top-right corner.
-2. Enter your **Gemini API Key** and select your preferred voice (`Charon`, `Fenrir`, `Puck`, `Kore`, `Aoede`, etc.).
+1. Open **Pika** and allow Microphone + Contacts permissions when prompted.
+2. Tap the **Settings** (gear) button in the top-right corner, enter your **Gemini API Key**, and tap **Accessibility on karo** if you want hands-free WhatsApp Send and YouTube auto-play.
 3. Tap **Save Settings**, then tap **START LIVE** (or the Center Orb) to talk.
