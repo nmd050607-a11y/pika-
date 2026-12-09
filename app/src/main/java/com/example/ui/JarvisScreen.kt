@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -45,7 +47,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +58,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -65,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.ui.components.JarvisOrb
+import com.example.ui.components.RawErrorLogSheet
 import com.example.ui.components.SettingsSheet
 import com.example.ui.components.TranscriptChatSection
 import com.example.ui.theme.AmberPulse
@@ -83,11 +87,16 @@ import com.example.ui.theme.VoidBlack
 import com.example.viewmodel.ConnectionState
 import com.example.viewmodel.JarvisUiState
 import com.example.viewmodel.JarvisViewModel
+import org.json.JSONObject
 
 @Composable
 fun JarvisScreen(
+  onToolCall: (String, JSONObject) -> String = { name, _ -> "unhandled tool: $name" },
   viewModel: JarvisViewModel = viewModel(),
 ) {
+  LaunchedEffect(onToolCall) {
+    viewModel.setToolCallHandler(onToolCall)
+  }
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   var permissionError by remember { mutableStateOf<String?>(null) }
@@ -146,6 +155,7 @@ fun JarvisScreen(
       ) {
         JarvisTopHud(
           uiState = uiState,
+          onOpenRawLogs = { viewModel.openRawLogs() },
           onOpenSettings = { viewModel.openSettings() },
           onClearChat = { viewModel.clearTranscript() },
         )
@@ -154,6 +164,9 @@ fun JarvisScreen(
         AnimatedVisibility(visible = !bannerMessage.isNullOrBlank()) {
           ErrorBanner(
             message = bannerMessage.orEmpty(),
+            rawDetail = if (uiState.settings.showRawErrors) uiState.rawErrorDetail else null,
+            onOpenRawLogs = { viewModel.openRawLogs() },
+            onOpenSettings = { viewModel.openSettings() },
             onDismiss = {
               permissionError = null
               viewModel.dismissError()
@@ -256,10 +269,37 @@ fun JarvisScreen(
     SettingsSheet(
       currentSettings = uiState.settings,
       noticeMessage = uiState.settingsNotice,
+      isProbingModels = uiState.isProbingModels,
+      discoveredLiveModels = uiState.discoveredLiveModels,
+      modelProbeRawOutput = uiState.modelProbeRawOutput,
+      onProbeModels = { key, ver -> viewModel.probeAvailableModels(key, ver) },
       onDismiss = { viewModel.closeSettings() },
-      onSave = { apiKey, voice, model, prompt ->
-        viewModel.saveSettings(apiKey, voice, model, prompt)
+      onSave = { apiKey, voice, model, apiVersion, prompt, showRawErrors, echoGuardEnabled, vadSensitivity, vadSilenceMs, vadInterrupt ->
+        viewModel.saveSettings(
+          apiKey,
+          voice,
+          model,
+          apiVersion,
+          prompt,
+          showRawErrors,
+          echoGuardEnabled,
+          vadSensitivity,
+          vadSilenceMs,
+          vadInterrupt,
+        )
       },
+    )
+  }
+
+  if (uiState.isRawLogsOpen) {
+    RawErrorLogSheet(
+      connectionState = uiState.connectionState,
+      modelId = uiState.settings.modelId,
+      apiVersion = uiState.settings.apiVersion,
+      rawErrorDetail = uiState.rawErrorDetail,
+      debugLogs = uiState.debugLogs,
+      onClearLogs = { viewModel.clearDebugLogs() },
+      onDismiss = { viewModel.closeRawLogs() },
     )
   }
 }
@@ -267,6 +307,7 @@ fun JarvisScreen(
 @Composable
 private fun JarvisTopHud(
   uiState: JarvisUiState,
+  onOpenRawLogs: () -> Unit,
   onOpenSettings: () -> Unit,
   onClearChat: () -> Unit,
 ) {
@@ -302,7 +343,7 @@ private fun JarvisTopHud(
       }
       Spacer(modifier = Modifier.height(2.dp))
       Text(
-        text = "$shortModel · ${uiState.settings.voiceName}",
+        text = "$shortModel · ${uiState.settings.voiceName} · ${uiState.settings.apiVersion}",
         style = MaterialTheme.typography.labelSmall,
         color = MistGray,
         maxLines = 1,
@@ -328,6 +369,34 @@ private fun JarvisTopHud(
           Icon(
             imageVector = Icons.Rounded.DeleteSweep,
             contentDescription = stringResource(R.string.clear_transcript_cd),
+          )
+        }
+      }
+
+      Box {
+        IconButton(
+          onClick = onOpenRawLogs,
+          colors = IconButtonDefaults.iconButtonColors(
+            containerColor = ObsidianCard,
+            contentColor = if (uiState.rawErrorDetail != null) CrimsonStop else MistGray,
+          ),
+          modifier = Modifier
+            .size(48.dp)
+            .testTag("raw_logs_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Terminal,
+            contentDescription = stringResource(R.string.open_raw_logs_cd),
+          )
+        }
+        if (uiState.rawErrorDetail != null) {
+          Box(
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .padding(6.dp)
+              .size(10.dp)
+              .clip(CircleShape)
+              .background(CrimsonStop),
           )
         }
       }
@@ -450,34 +519,72 @@ private fun ControlDeck(
 @Composable
 private fun ErrorBanner(
   message: String,
+  rawDetail: String?,
+  onOpenRawLogs: () -> Unit,
+  onOpenSettings: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   Spacer(modifier = Modifier.height(8.dp))
   Surface(
     shape = RoundedCornerShape(14.dp),
-    color = CrimsonContainer.copy(alpha = 0.9f),
-    border = BorderStroke(1.dp, CrimsonStop.copy(alpha = 0.65f)),
-    modifier = Modifier.fillMaxWidth(),
+    color = CrimsonContainer.copy(alpha = 0.92f),
+    border = BorderStroke(1.dp, CrimsonStop.copy(alpha = 0.7f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("error_banner"),
   ) {
-    Row(
-      modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(
-        text = message,
-        style = MaterialTheme.typography.bodyMedium,
-        color = IceWhite,
-        modifier = Modifier.weight(1f),
-      )
-      IconButton(
-        onClick = onDismiss,
-        modifier = Modifier.size(48.dp),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Close,
-          contentDescription = stringResource(R.string.dismiss_error_cd),
-          tint = IceWhite,
+    Column(modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 6.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          text = message,
+          style = MaterialTheme.typography.bodyMedium,
+          color = IceWhite,
+          modifier = Modifier.weight(1f),
         )
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier.size(48.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.dismiss_error_cd),
+            tint = IceWhite,
+          )
+        }
+      }
+
+      if (!rawDetail.isNullOrBlank()) {
+        SelectionContainer {
+          Text(
+            text = rawDetail,
+            style = MaterialTheme.typography.labelSmall,
+            color = IceWhite.copy(alpha = 0.85f),
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+              .padding(end = 8.dp, bottom = 4.dp)
+              .testTag("error_banner_raw_detail"),
+          )
+        }
+      }
+
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        TextButton(onClick = onOpenRawLogs) {
+          Text(
+            text = stringResource(R.string.action_view_raw_logs),
+            style = MaterialTheme.typography.labelMedium,
+            color = ArcCyan,
+          )
+        }
+        TextButton(onClick = onOpenSettings) {
+          Text(
+            text = stringResource(R.string.action_open_settings),
+            style = MaterialTheme.typography.labelMedium,
+            color = AmberPulse,
+          )
+        }
       }
     }
   }

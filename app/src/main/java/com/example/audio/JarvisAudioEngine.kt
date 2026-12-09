@@ -10,20 +10,24 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.sqrt
 
 private const val TAG = "JarvisAudioEngine"
+private const val ECHO_TAIL_COOLDOWN_MS = 480L
 
 class JarvisAudioEngine(context: Context) {
 
@@ -47,11 +51,25 @@ class JarvisAudioEngine(context: Context) {
   var isMuted: Boolean = false
 
   @Volatile
+  var echoGuardEnabled: Boolean = true
+
+  @Volatile
+  var vadNoiseGateThreshold: Float = 0.032f
+
+  @Volatile
   var isSpeakerOn: Boolean = true
     private set
 
+  @Volatile
+  private var isPlaybackOrTailActive: Boolean = false
+
+  @Volatile
+  private var lastAudioChunkReceivedMs: Long = 0L
+
   fun startSession(
     speakerOn: Boolean,
+    echoGuard: Boolean,
+    vadNoiseThreshold: Float,
     onAudioCaptured: (ByteArray) -> Unit,
     onInputLevel: (Float) -> Unit,
     onOutputLevel: (Float) -> Unit,
@@ -60,9 +78,16 @@ class JarvisAudioEngine(context: Context) {
   ) {
     stopSession()
     isSpeakerOn = speakerOn
+    echoGuardEnabled = echoGuard
+    vadNoiseGateThreshold = vadNoiseThreshold
+    isPlaybackOrTailActive = false
+    lastAudioChunkReceivedMs = 0L
+
     configureAudioRouting(speakerOn)
-    startPlayback(onOutputLevel, onPlaybackActiveChanged)
-    startCapture(onAudioCaptured, onInputLevel, onError)
+    val recordSessionId = startCapture(onAudioCaptured, onInputLevel, onError)
+    if (recordSessionId != null) {
+      startPlayback(recordSessionId, onOutputLevel, onPlaybackActiveChanged)
+    }
   }
 
   fun setSpeakerphone(enabled: Boolean) {
@@ -72,6 +97,8 @@ class JarvisAudioEngine(context: Context) {
 
   fun enqueuePlayback(pcm24kBytes: ByteArray) {
     if (pcm24kBytes.isEmpty()) return
+    lastAudioChunkReceivedMs = SystemClock.elapsedRealtime()
+    isPlaybackOrTailActive = true
     playbackChannel.trySend(pcm24kBytes)
   }
 
@@ -90,9 +117,11 @@ class JarvisAudioEngine(context: Context) {
     } catch (e: Exception) {
       Log.w(TAG, "Failed to flush AudioTrack", e)
     }
+    isPlaybackOrTailActive = false
   }
 
   fun stopSession() {
+    isPlaybackOrTailActive = false
     captureJob?.cancel()
     captureJob = null
 
@@ -147,14 +176,14 @@ class JarvisAudioEngine(context: Context) {
     onAudioCaptured: (ByteArray) -> Unit,
     onInputLevel: (Float) -> Unit,
     onError: (String) -> Unit,
-  ) {
+  ): Int? {
     val sampleRate = 16_000
     val channelConfig = AudioFormat.CHANNEL_IN_MONO
     val audioFormat = AudioFormat.ENCODING_PCM_16BIT
     val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
     if (minBuffer <= 0) {
       onError("Microphone initialization failed on this device.")
-      return
+      return null
     }
     val bufferSize = maxOf(minBuffer * 2, 4096)
     val chunkSizeBytes = 1280 // 40ms @ 16kHz 16-bit mono
@@ -170,37 +199,65 @@ class JarvisAudioEngine(context: Context) {
     } catch (e: Exception) {
       Log.e(TAG, "AudioRecord creation failed", e)
       onError(e.localizedMessage ?: "Unable to access microphone.")
-      return
+      return null
     }
 
     if (recorder.state != AudioRecord.STATE_INITIALIZED) {
       recorder.release()
       onError("Microphone could not be initialized.")
-      return
+      return null
     }
 
     audioRecord = recorder
-    attachAudioEffects(recorder.audioSessionId)
+    val sessionId = recorder.audioSessionId
+    attachAudioEffects(sessionId)
 
     try {
       recorder.startRecording()
     } catch (e: Exception) {
       Log.e(TAG, "startRecording failed", e)
       onError(e.localizedMessage ?: "Unable to start recording.")
-      return
+      return null
     }
 
     captureJob = scope.launch {
       val buffer = ByteArray(chunkSizeBytes)
+      val silenceBytes = ByteArray(chunkSizeBytes)
+      var lastVoiceDetectedMs = 0L
+      val speechHangoverMs = 400L
+      val silenceTailMs = 1500L
+
       while (isActive) {
         val read = recorder.read(buffer, 0, buffer.size)
         if (read > 0) {
-          if (isMuted) {
+          val gateForEcho = echoGuardEnabled &&
+            isPlaybackOrTailActive &&
+            !isHeadsetConnected()
+
+          if (isMuted || gateForEcho) {
+            lastVoiceDetectedMs = 0L
             onInputLevel(0f)
           } else {
-            val chunk = buffer.copyOf(read)
-            onInputLevel(computeNormalizedRms(chunk, read))
-            onAudioCaptured(chunk)
+            val rms = computeNormalizedRms(buffer, read)
+            val now = SystemClock.elapsedRealtime()
+            if (rms >= vadNoiseGateThreshold) {
+              lastVoiceDetectedMs = now
+            }
+            val sinceSpeech = now - lastVoiceDetectedMs
+            when {
+              lastVoiceDetectedMs > 0L && sinceSpeech <= speechHangoverMs -> {
+                onInputLevel(rms)
+                onAudioCaptured(buffer.copyOf(read))
+              }
+              lastVoiceDetectedMs > 0L && sinceSpeech <= speechHangoverMs + silenceTailMs -> {
+                // Send clean zeroed silence frames so server VAD detects end-of-turn cleanly
+                onInputLevel(0f)
+                onAudioCaptured(if (read == silenceBytes.size) silenceBytes else ByteArray(read))
+              }
+              else -> {
+                onInputLevel(0f)
+              }
+            }
           }
         } else if (read < 0) {
           Log.w(TAG, "AudioRecord read error code: $read")
@@ -209,9 +266,12 @@ class JarvisAudioEngine(context: Context) {
       }
       onInputLevel(0f)
     }
+
+    return sessionId
   }
 
   private fun startPlayback(
+    sharedSessionId: Int,
     onOutputLevel: (Float) -> Unit,
     onPlaybackActiveChanged: (Boolean) -> Unit,
   ) {
@@ -227,17 +287,18 @@ class JarvisAudioEngine(context: Context) {
         AudioAttributes.Builder()
           .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
           .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-          .build()
+          .build(),
       )
       .setAudioFormat(
         AudioFormat.Builder()
           .setSampleRate(sampleRate)
           .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
           .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-          .build()
+          .build(),
       )
       .setBufferSizeInBytes(minBuffer * 2)
       .setTransferMode(AudioTrack.MODE_STREAM)
+      .setSessionId(sharedSessionId)
       .build()
 
     audioTrack = track
@@ -245,10 +306,13 @@ class JarvisAudioEngine(context: Context) {
 
     playbackJob = scope.launch {
       var active = false
+      var totalFramesWritten = 0L
+
       for (chunk in playbackChannel) {
         if (!isActive) break
         if (!active) {
           active = true
+          isPlaybackOrTailActive = true
           onPlaybackActiveChanged(true)
         }
         onOutputLevel(computeNormalizedRms(chunk, chunk.size))
@@ -258,14 +322,48 @@ class JarvisAudioEngine(context: Context) {
           if (written <= 0) break
           offset += written
         }
-        if (playbackChannel.isEmpty) {
+        totalFramesWritten += (offset / 2).toLong()
+
+        // Wait until AudioTrack buffer drains + echo tail cooldown whenever queue empties
+        while (isActive && playbackChannel.isEmpty) {
+          val playedFrames = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+          val hwDrained = playedFrames >= totalFramesWritten
+          val elapsedSinceChunk = SystemClock.elapsedRealtime() - lastAudioChunkReceivedMs
+          if (hwDrained && elapsedSinceChunk >= ECHO_TAIL_COOLDOWN_MS) {
+            break
+          }
+          if (elapsedSinceChunk >= ECHO_TAIL_COOLDOWN_MS + 700L) {
+            // Safety cap if playbackHeadPosition lags on a vendor HAL
+            break
+          }
+          delay(35)
+          if (!playbackChannel.isEmpty) break
+        }
+
+        if (playbackChannel.isEmpty && isActive) {
           active = false
+          isPlaybackOrTailActive = false
           onOutputLevel(0f)
           onPlaybackActiveChanged(false)
         }
       }
+      isPlaybackOrTailActive = false
       onOutputLevel(0f)
       onPlaybackActiveChanged(false)
+    }
+  }
+
+  private fun isHeadsetConnected(): Boolean {
+    return try {
+      audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { device ->
+        device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+          device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+          device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+          device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+          device.type == AudioDeviceInfo.TYPE_USB_HEADSET
+      }
+    } catch (_: Exception) {
+      false
     }
   }
 
@@ -276,6 +374,12 @@ class JarvisAudioEngine(context: Context) {
       }
       if (NoiseSuppressor.isAvailable()) {
         noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+      }
+      if (AutomaticGainControl.isAvailable()) {
+        AutomaticGainControl.create(sessionId)?.apply {
+          enabled = false
+          release()
+        }
       }
     } catch (e: Exception) {
       Log.w(TAG, "AudioEffect setup skipped", e)

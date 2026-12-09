@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.audio.JarvisAudioEngine
 import com.example.data.JarvisSettings
 import com.example.data.SettingsRepository
+import com.example.data.VadSensitivity
 import com.example.live.GeminiLiveClient
 import com.example.live.LiveEvent
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 enum class ConnectionState {
@@ -46,8 +51,14 @@ data class JarvisUiState(
   val isSpeakerOn: Boolean = true,
   val settings: JarvisSettings = JarvisSettings(),
   val isSettingsOpen: Boolean = false,
+  val isRawLogsOpen: Boolean = false,
   val settingsNotice: String? = null,
   val errorMessage: String? = null,
+  val rawErrorDetail: String? = null,
+  val debugLogs: List<String> = emptyList(),
+  val isProbingModels: Boolean = false,
+  val discoveredLiveModels: List<String> = emptyList(),
+  val modelProbeRawOutput: String? = null,
 ) {
   val isSessionActive: Boolean
     get() = connectionState == ConnectionState.CONNECTING ||
@@ -69,6 +80,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
   private val settingsRepository = SettingsRepository(application)
   private val liveClient = GeminiLiveClient()
   private val audioEngine = JarvisAudioEngine(application)
+  private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
   private val _uiState = MutableStateFlow(JarvisUiState())
   val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
@@ -76,6 +88,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
   private var activeUserMessageId: String? = null
   private var activeModelMessageId: String? = null
   private var isAudioPlaying = false
+  private var toolCallHandler: ((String, JSONObject) -> String)? = null
+
+  fun setToolCallHandler(handler: (String, JSONObject) -> String) {
+    toolCallHandler = handler
+  }
 
   init {
     viewModelScope.launch {
@@ -93,24 +110,73 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(isSettingsOpen = false, settingsNotice = null) }
   }
 
+  fun openRawLogs() {
+    _uiState.update { it.copy(isRawLogsOpen = true) }
+  }
+
+  fun closeRawLogs() {
+    _uiState.update { it.copy(isRawLogsOpen = false) }
+  }
+
+  fun clearDebugLogs() {
+    _uiState.update { it.copy(debugLogs = emptyList(), rawErrorDetail = null) }
+  }
+
   fun saveSettings(
     apiKey: String,
     voiceName: String,
     modelId: String,
+    apiVersion: String,
     systemPrompt: String,
+    showRawErrors: Boolean,
+    echoGuardEnabled: Boolean,
+    vadSensitivity: VadSensitivity,
+    vadSilenceDurationMs: Int,
+    vadAllowInterruption: Boolean,
   ) {
     viewModelScope.launch {
       settingsRepository.saveSettings(
         apiKey = apiKey,
         voiceName = voiceName,
         modelId = modelId,
+        apiVersion = apiVersion,
         systemPrompt = systemPrompt,
+        showRawErrors = showRawErrors,
+        echoGuardEnabled = echoGuardEnabled,
+        vadSensitivity = vadSensitivity,
+        vadSilenceDurationMs = vadSilenceDurationMs,
+        vadAllowInterruption = vadAllowInterruption,
       )
       _uiState.update {
         it.copy(
           isSettingsOpen = false,
           settingsNotice = null,
           errorMessage = null,
+        )
+      }
+    }
+  }
+
+  fun probeAvailableModels(apiKey: String, apiVersion: String) {
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          isProbingModels = true,
+          modelProbeRawOutput = "Checking $apiVersion/models...",
+        )
+      }
+      val result = liveClient.probeAvailableLiveModels(apiKey, apiVersion)
+      val models = if (result.liveModels.isNotEmpty()) {
+        result.liveModels
+      } else {
+        result.allGeminiModels
+      }
+      appendLog("Model probe ($apiVersion): ${result.rawSummary}")
+      _uiState.update {
+        it.copy(
+          isProbingModels = false,
+          discoveredLiveModels = models,
+          modelProbeRawOutput = result.rawSummary,
         )
       }
     }
@@ -130,6 +196,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     isAudioPlaying = false
     audioEngine.isMuted = false
 
+    appendLog("Starting live session...")
     _uiState.update {
       it.copy(
         connectionState = ConnectionState.CONNECTING,
@@ -137,19 +204,29 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         userAudioLevel = 0f,
         modelAudioLevel = 0f,
         errorMessage = null,
+        rawErrorDetail = null,
       )
     }
 
     liveClient.connect(
       apiKey = current.settings.apiKey,
       modelId = current.settings.modelId,
+      apiVersion = current.settings.apiVersion,
       voiceName = current.settings.voiceName,
       systemPrompt = current.settings.systemPrompt,
-      onEvent = ::handleLiveEvent,
+      vadSensitivity = current.settings.vadSensitivity,
+      vadSilenceDurationMs = current.settings.vadSilenceDurationMs,
+      vadAllowInterruption = current.settings.vadAllowInterruption,
+      onEvent = { event ->
+        viewModelScope.launch {
+          handleLiveEvent(event)
+        }
+      },
     )
   }
 
   fun stopSession() {
+    appendLog("Session stopped by user.")
     liveClient.disconnect()
     audioEngine.stopSession()
     isAudioPlaying = false
@@ -225,6 +302,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
   private fun handleLiveEvent(event: LiveEvent) {
     when (event) {
+      is LiveEvent.DebugLog -> {
+        appendLog(event.line)
+      }
+
       is LiveEvent.SetupComplete -> {
         _uiState.update {
           it.copy(
@@ -234,6 +315,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
         audioEngine.startSession(
           speakerOn = _uiState.value.isSpeakerOn,
+          echoGuard = _uiState.value.settings.echoGuardEnabled,
+          vadNoiseThreshold = _uiState.value.settings.vadSensitivity.noiseGateThreshold,
           onAudioCaptured = { pcm16k -> liveClient.sendAudioChunk(pcm16k) },
           onInputLevel = { level ->
             _uiState.update { it.copy(userAudioLevel = level) }
@@ -246,7 +329,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             updateConnectionStateAfterAudio(playing)
           },
           onError = { err ->
-            stopWithError(err)
+            viewModelScope.launch {
+              stopWithError(err, "AudioEngineError: $err")
+            }
           },
         )
       }
@@ -274,6 +359,24 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
           delta = event.text,
           isFinished = event.isFinished,
         )
+      }
+
+      is LiveEvent.ToolCalls -> {
+        event.calls.forEach { call ->
+          val result = try {
+            toolCallHandler?.invoke(call.name, call.args) ?: "tool handler unavailable"
+          } catch (e: Exception) {
+            "tool failed: ${e.localizedMessage ?: e.javaClass.simpleName}"
+          }
+          appendLog("ToolCall ${call.name}(${call.args}) -> $result")
+          liveClient.sendToolResponse(id = call.id, name = call.name, result = result)
+          val chatLine = TranscriptMessage(
+            role = SpeakerRole.JARVIS,
+            text = "⚡ $result",
+            isStreaming = false,
+          )
+          _uiState.update { it.copy(messages = it.messages + chatLine) }
+        }
       }
 
       is LiveEvent.Interrupted -> {
@@ -322,8 +425,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
       }
 
       is LiveEvent.Error -> {
-        stopWithError(event.message)
+        stopWithError(event.message, event.rawDetail)
       }
+    }
+  }
+
+  private fun appendLog(line: String) {
+    val stamp = timeFormat.format(Date())
+    val formatted = "[$stamp] $line"
+    _uiState.update { state ->
+      val updated = (state.debugLogs + formatted).takeLast(100)
+      state.copy(debugLogs = updated)
     }
   }
 
@@ -339,7 +451,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  private fun stopWithError(message: String) {
+  private fun stopWithError(message: String, rawDetail: String) {
     liveClient.disconnect()
     audioEngine.stopSession()
     isAudioPlaying = false
@@ -350,6 +462,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         userAudioLevel = 0f,
         modelAudioLevel = 0f,
         errorMessage = message,
+        rawErrorDetail = rawDetail,
       )
     }
   }
@@ -395,7 +508,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
   private fun mergeTranscriptChunk(existing: String, incoming: String): String {
     if (incoming.isEmpty()) return existing
     if (existing.isEmpty()) return incoming.trimStart()
-    // Handle both incremental delta chunks and occasional cumulative snapshots
     if (incoming.startsWith(existing) && incoming.length > existing.length) {
       return incoming
     }

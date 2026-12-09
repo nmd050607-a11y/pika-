@@ -3,6 +3,14 @@ package com.example.live
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import com.example.data.VadSensitivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -14,17 +22,33 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "GeminiLiveClient"
+private const val HANDSHAKE_TIMEOUT_MS = 15_000L
 
 sealed interface LiveEvent {
+  data class DebugLog(val line: String) : LiveEvent
   data object SetupComplete : LiveEvent
   data class AudioChunk(val pcmBytes: ByteArray) : LiveEvent
   data class UserTranscript(val text: String, val isFinished: Boolean) : LiveEvent
   data class ModelTranscript(val text: String, val isFinished: Boolean) : LiveEvent
+  data class ToolCalls(val calls: List<LiveToolCall>) : LiveEvent
   data object Interrupted : LiveEvent
   data object TurnComplete : LiveEvent
   data class Closed(val reason: String) : LiveEvent
-  data class Error(val message: String) : LiveEvent
+  data class Error(val message: String, val rawDetail: String) : LiveEvent
 }
+
+data class LiveToolCall(
+  val id: String,
+  val name: String,
+  val args: JSONObject,
+)
+
+data class ModelProbeResult(
+  val success: Boolean,
+  val liveModels: List<String>,
+  val allGeminiModels: List<String>,
+  val rawSummary: String,
+)
 
 class GeminiLiveClient(
   private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -34,35 +58,80 @@ class GeminiLiveClient(
     .build(),
 ) {
 
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var webSocket: WebSocket? = null
+  private var handshakeTimeoutJob: Job? = null
 
   @Volatile
   private var setupAcknowledged = false
 
+  @Volatile
+  private var userDisconnected = false
+
+  @Volatile
+  private var activeSessionId = 0L
+
   fun connect(
     apiKey: String,
     modelId: String,
+    apiVersion: String,
     voiceName: String,
     systemPrompt: String,
+    vadSensitivity: VadSensitivity,
+    vadSilenceDurationMs: Int,
+    vadAllowInterruption: Boolean,
     onEvent: (LiveEvent) -> Unit,
   ) {
     disconnect()
     setupAcknowledged = false
+    userDisconnected = false
+    onEventDebugSafe = { msg -> onEvent(LiveEvent.DebugLog(msg)) }
+    val sessionId = ++activeSessionId
 
     val cleanKey = apiKey.trim()
     if (cleanKey.isEmpty()) {
-      onEvent(LiveEvent.Error("Gemini API key is empty. Add it in Settings."))
+      onEvent(
+        LiveEvent.Error(
+          message = "Gemini API key is empty. Add it in Settings.",
+          rawDetail = "ValidationError: API key is blank.",
+        ),
+      )
       return
     }
 
+    val cleanVersion = apiVersion.trim().ifBlank { "v1beta" }
     val normalizedModel = modelId.trim().let {
       if (it.startsWith("models/")) it else "models/$it"
     }
 
     val wsUrl =
       "wss://generativelanguage.googleapis.com/ws/" +
-        "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent" +
+        "google.ai.generativelanguage.$cleanVersion.GenerativeService.BidiGenerateContent" +
         "?key=${Uri.encode(cleanKey)}"
+
+    val redactedUrl =
+      "wss://generativelanguage.googleapis.com/ws/" +
+        "google.ai.generativelanguage.$cleanVersion.GenerativeService.BidiGenerateContent" +
+        "?key=${redactKey(cleanKey)}"
+
+    onEvent(LiveEvent.DebugLog("Connecting ($cleanVersion) model=$normalizedModel voice=$voiceName"))
+    onEvent(LiveEvent.DebugLog("URL: $redactedUrl"))
+
+    handshakeTimeoutJob = scope.launch {
+      delay(HANDSHAKE_TIMEOUT_MS)
+      if (!setupAcknowledged && !userDisconnected && sessionId == activeSessionId) {
+        val raw = "HandshakeTimeoutException: Timed out after ${HANDSHAKE_TIMEOUT_MS}ms waiting for " +
+          "setupComplete from $cleanVersion ($normalizedModel)."
+        onEvent(LiveEvent.DebugLog("TIMEOUT: $raw"))
+        disconnectInternal()
+        onEvent(
+          LiveEvent.Error(
+            message = "Connection timed out after 15s waiting for Gemini Live setupComplete.",
+            rawDetail = raw,
+          ),
+        )
+      }
+    }
 
     val request = Request.Builder().url(wsUrl).build()
 
@@ -70,43 +139,187 @@ class GeminiLiveClient(
       request,
       object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+          if (sessionId != activeSessionId) return
+          onEvent(LiveEvent.DebugLog("onOpen: HTTP ${response.code} ${response.message}"))
           val setupPayload = buildSetupPayload(
             model = normalizedModel,
             voiceName = voiceName,
             systemPrompt = systemPrompt,
+            vadSensitivity = vadSensitivity,
+            vadSilenceDurationMs = vadSilenceDurationMs,
+            vadAllowInterruption = vadAllowInterruption,
           )
+          onEvent(LiveEvent.DebugLog("Sending setup JSON: $setupPayload"))
           val sent = webSocket.send(setupPayload)
           if (!sent) {
-            onEvent(LiveEvent.Error("Failed to send Gemini Live setup payload."))
+            cancelHandshakeTimeout()
+            val raw = "WebSocketSendError: webSocket.send(setupPayload) returned false."
+            onEvent(LiveEvent.DebugLog(raw))
+            onEvent(
+              LiveEvent.Error(
+                message = "Failed to send Gemini Live setup payload.",
+                rawDetail = raw,
+              ),
+            )
           }
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+          if (sessionId != activeSessionId) return
           handleServerJson(text, onEvent)
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+          if (sessionId != activeSessionId) return
           handleServerJson(bytes.utf8(), onEvent)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+          if (sessionId != activeSessionId) return
+          cancelHandshakeTimeout()
+          val raw = "onClosing: code=$code, reason='${reason.ifBlank { "<empty>" }}', " +
+            "setupAcknowledged=$setupAcknowledged"
+          onEvent(LiveEvent.DebugLog(raw))
           webSocket.close(1000, null)
-          val msg = reason.takeIf { it.isNotBlank() } ?: "Session closed ($code)"
-          if (code != 1000 && !setupAcknowledged) {
-            onEvent(LiveEvent.Error(msg))
+
+          if (userDisconnected) {
+            onEvent(LiveEvent.Closed("Stopped by user"))
+          } else if (!setupAcknowledged || code != 1000) {
+            val friendly = reason.takeIf { it.isNotBlank() }
+              ?: "WebSocket closed by server (code=$code)"
+            onEvent(LiveEvent.Error(message = friendly, rawDetail = raw))
           } else {
-            onEvent(LiveEvent.Closed(msg))
+            onEvent(LiveEvent.Closed(reason.ifBlank { "Session closed ($code)" }))
+          }
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+          if (sessionId != activeSessionId) return
+          cancelHandshakeTimeout()
+          val raw = "onClosed: code=$code, reason='${reason.ifBlank { "<empty>" }}', " +
+            "setupAcknowledged=$setupAcknowledged"
+          onEvent(LiveEvent.DebugLog(raw))
+          if (!userDisconnected && !setupAcknowledged) {
+            val friendly = reason.takeIf { it.isNotBlank() }
+              ?: "WebSocket closed before setup completed (code=$code)"
+            onEvent(LiveEvent.Error(message = friendly, rawDetail = raw))
           }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-          val httpDetail = response?.let { " (HTTP ${it.code})" }.orEmpty()
-          val msg = (t.localizedMessage ?: "WebSocket connection failed") + httpDetail
-          Log.e(TAG, "WebSocket failure: $msg", t)
-          onEvent(LiveEvent.Error(msg))
+          if (sessionId != activeSessionId) return
+          cancelHandshakeTimeout()
+          val bodyText = try {
+            response?.body?.string()?.take(1200)
+          } catch (e: Exception) {
+            "<unreadable body: ${e.message}>"
+          }
+          val httpDetail = response?.let { "HTTP ${it.code} ${it.message}" } ?: "No HTTP response"
+          val raw = buildString {
+            append("onFailure: ${t.javaClass.name}: ${t.message ?: t.toString()}")
+            append(" | $httpDetail")
+            if (!bodyText.isNullOrBlank()) {
+              append("\nResponse Body: $bodyText")
+            }
+          }
+          Log.e(TAG, raw, t)
+          onEvent(LiveEvent.DebugLog(raw))
+          if (!userDisconnected) {
+            val friendly = buildString {
+              append(t.localizedMessage ?: t.javaClass.simpleName)
+              response?.let { append(" (HTTP ${it.code})") }
+            }
+            onEvent(LiveEvent.Error(message = friendly, rawDetail = raw))
+          }
         }
       },
     )
+  }
+
+  suspend fun probeAvailableLiveModels(
+    apiKey: String,
+    apiVersion: String,
+  ): ModelProbeResult = withContext(Dispatchers.IO) {
+    val cleanKey = apiKey.trim()
+    if (cleanKey.isEmpty()) {
+      return@withContext ModelProbeResult(
+        success = false,
+        liveModels = emptyList(),
+        allGeminiModels = emptyList(),
+        rawSummary = "Error: API key is empty.",
+      )
+    }
+
+    val cleanVersion = apiVersion.trim().ifBlank { "v1beta" }
+    val url = "https://generativelanguage.googleapis.com/$cleanVersion/models?pageSize=100&key=${Uri.encode(cleanKey)}"
+    val request = Request.Builder().url(url).get().build()
+
+    try {
+      okHttpClient.newCall(request).execute().use { response ->
+        val body = response.body?.string().orEmpty()
+        if (!response.isSuccessful) {
+          return@withContext ModelProbeResult(
+            success = false,
+            liveModels = emptyList(),
+            allGeminiModels = emptyList(),
+            rawSummary = "HTTP ${response.code} ${response.message}\n$body",
+          )
+        }
+
+        val json = JSONObject(body)
+        val modelsArray = json.optJSONArray("models") ?: JSONArray()
+        val liveModels = mutableListOf<String>()
+        val allGemini = mutableListOf<String>()
+
+        for (i in 0 until modelsArray.length()) {
+          val obj = modelsArray.optJSONObject(i) ?: continue
+          val name = obj.optString("name")
+          val methods = obj.optJSONArray("supportedGenerationMethods")
+          var supportsBidi = false
+          if (methods != null) {
+            for (m in 0 until methods.length()) {
+              if (methods.optString(m).equals("bidiGenerateContent", ignoreCase = true)) {
+                supportsBidi = true
+                break
+              }
+            }
+          }
+          if (supportsBidi) {
+            liveModels.add(name)
+          }
+          if (name.contains("gemini", ignoreCase = true) &&
+            (name.contains("live", ignoreCase = true) || name.contains("audio", ignoreCase = true))
+          ) {
+            allGemini.add(name)
+          }
+        }
+
+        val summary = buildString {
+          appendLine("HTTP ${response.code} OK ($cleanVersion)")
+          appendLine("Total models returned: ${modelsArray.length()}")
+          appendLine("bidiGenerateContent models (${liveModels.size}):")
+          if (liveModels.isEmpty()) {
+            appendLine("  (none reported under supportedGenerationMethods)")
+          } else {
+            liveModels.forEach { appendLine("  • $it") }
+          }
+        }.trim()
+
+        ModelProbeResult(
+          success = true,
+          liveModels = liveModels,
+          allGeminiModels = allGemini,
+          rawSummary = summary,
+        )
+      }
+    } catch (e: Exception) {
+      ModelProbeResult(
+        success = false,
+        liveModels = emptyList(),
+        allGeminiModels = emptyList(),
+        rawSummary = "${e.javaClass.name}: ${e.message ?: e.toString()}",
+      )
+    }
   }
 
   fun sendAudioChunk(pcm16kBytes: ByteArray) {
@@ -153,7 +366,40 @@ class GeminiLiveClient(
     webSocket?.send(payload.toString())
   }
 
+  fun sendToolResponse(id: String, name: String, result: String) {
+    if (!setupAcknowledged) return
+    val functionResponse = JSONObject().apply {
+      put("id", id)
+      put("name", name)
+      put(
+        "response",
+        JSONObject().apply {
+          put("result", result)
+        },
+      )
+    }
+    val payload = JSONObject().apply {
+      put(
+        "toolResponse",
+        JSONObject().apply {
+          put("functionResponses", JSONArray().put(functionResponse))
+        },
+      )
+    }
+    onEventDebugSafe?.invoke("Sending toolResponse: $payload")
+    webSocket?.send(payload.toString())
+  }
+
+  private var onEventDebugSafe: ((String) -> Unit)? = null
+
   fun disconnect() {
+    userDisconnected = true
+    activeSessionId++
+    disconnectInternal()
+  }
+
+  private fun disconnectInternal() {
+    cancelHandshakeTimeout()
     setupAcknowledged = false
     try {
       webSocket?.close(1000, "Stopped by user")
@@ -162,10 +408,23 @@ class GeminiLiveClient(
     webSocket = null
   }
 
+  private fun cancelHandshakeTimeout() {
+    handshakeTimeoutJob?.cancel()
+    handshakeTimeoutJob = null
+  }
+
+  private fun redactKey(key: String): String {
+    if (key.length <= 10) return "****"
+    return "${key.take(6)}...${key.takeLast(4)}"
+  }
+
   private fun buildSetupPayload(
     model: String,
     voiceName: String,
     systemPrompt: String,
+    vadSensitivity: VadSensitivity,
+    vadSilenceDurationMs: Int,
+    vadAllowInterruption: Boolean,
   ): String {
     val prebuiltVoice = JSONObject().apply {
       put("voiceName", voiceName)
@@ -182,9 +441,25 @@ class GeminiLiveClient(
       put("responseModalities", JSONArray().put("AUDIO"))
       put("speechConfig", speechConfig)
     }
+    val automaticActivityDetection = JSONObject().apply {
+      put("disabled", false)
+      put("startOfSpeechSensitivity", vadSensitivity.apiValue)
+      put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+      put("prefixPaddingMs", 120)
+      put("silenceDurationMs", vadSilenceDurationMs)
+    }
+    val realtimeInputConfig = JSONObject().apply {
+      put("automaticActivityDetection", automaticActivityDetection)
+      put(
+        "activityHandling",
+        if (vadAllowInterruption) "START_OF_ACTIVITY_INTERRUPTS" else "NO_INTERRUPTION",
+      )
+    }
     val setup = JSONObject().apply {
       put("model", model)
       put("generationConfig", generationConfig)
+      put("realtimeInputConfig", realtimeInputConfig)
+      put("tools", buildTools())
       put("inputAudioTranscription", JSONObject())
       put("outputAudioTranscription", JSONObject())
       if (systemPrompt.isNotBlank()) {
@@ -208,19 +483,114 @@ class GeminiLiveClient(
     }.toString()
   }
 
+  private fun buildTools(): JSONArray {
+    val setTorchParams = JSONObject().apply {
+      put("type", "OBJECT")
+      put(
+        "properties",
+        JSONObject().apply {
+          put(
+            "on",
+            JSONObject().apply {
+              put("type", "BOOLEAN")
+              put("description", "true = jalao (turn torch on), false = bujhao (turn torch off)")
+            },
+          )
+        },
+      )
+      put("required", JSONArray().put("on"))
+    }
+    val setTorchDeclaration = JSONObject().apply {
+      put("name", "set_torch")
+      put(
+        "description",
+        "Jab user torch, light ya flashlight jalane ya bujhane ko bole tab ye chalana hai.",
+      )
+      put("parameters", setTorchParams)
+    }
+    val getTimeDeclaration = JSONObject().apply {
+      put("name", "get_time")
+      put(
+        "description",
+        "Jab user abhi ka time, waqt, samay, din ya tareekh (time, day, date) poochhe tab ye chalana hai. Isme koi parameter nahi hai.",
+      )
+      put(
+        "parameters",
+        JSONObject().apply {
+          put("type", "OBJECT")
+          put("properties", JSONObject())
+        },
+      )
+    }
+    val getBatteryDeclaration = JSONObject().apply {
+      put("name", "get_battery")
+      put(
+        "description",
+        "Jab user phone ki battery percentage ya charging status (battery kitni hai ya charge pe hai ya nahi) poochhe tab ye chalana hai. Isme koi parameter nahi hai.",
+      )
+      put(
+        "parameters",
+        JSONObject().apply {
+          put("type", "OBJECT")
+          put("properties", JSONObject())
+        },
+      )
+    }
+    val declarations = JSONArray()
+      .put(setTorchDeclaration)
+      .put(getTimeDeclaration)
+      .put(getBatteryDeclaration)
+    return JSONArray().put(
+      JSONObject().apply {
+        put("functionDeclarations", declarations)
+      },
+    )
+  }
+
   private fun handleServerJson(rawJson: String, onEvent: (LiveEvent) -> Unit) {
     try {
       val root = JSONObject(rawJson)
 
+      if (!rawJson.contains("\"inlineData\"")) {
+        onEvent(LiveEvent.DebugLog("Server msg: ${rawJson.take(500)}"))
+      }
+
       root.optJSONObject("error")?.let { errorObj ->
+        val code = errorObj.optInt("code", -1)
+        val status = errorObj.optString("status")
         val message = errorObj.optString("message").ifBlank { "Gemini Live API error" }
-        onEvent(LiveEvent.Error(message))
+        val rawDetail = "ServerError(code=$code, status=$status): $rawJson"
+        cancelHandshakeTimeout()
+        onEvent(LiveEvent.DebugLog(rawDetail))
+        onEvent(LiveEvent.Error(message = message, rawDetail = rawDetail))
         return
       }
 
       if (root.has("setupComplete")) {
         setupAcknowledged = true
+        cancelHandshakeTimeout()
+        onEvent(LiveEvent.DebugLog("setupComplete received! Audio streaming active."))
         onEvent(LiveEvent.SetupComplete)
+      }
+
+      root.optJSONObject("toolCall")?.let { toolCallObj ->
+        val functionCalls = toolCallObj.optJSONArray("functionCalls")
+        if (functionCalls != null && functionCalls.length() > 0) {
+          val parsedCalls = buildList {
+            for (i in 0 until functionCalls.length()) {
+              val fn = functionCalls.optJSONObject(i) ?: continue
+              val id = fn.optString("id")
+              val name = fn.optString("name")
+              val args = fn.optJSONObject("args") ?: JSONObject()
+              if (name.isNotBlank()) {
+                add(LiveToolCall(id = id, name = name, args = args))
+              }
+            }
+          }
+          if (parsedCalls.isNotEmpty()) {
+            onEvent(LiveEvent.ToolCalls(parsedCalls))
+          }
+        }
       }
 
       val serverContent = root.optJSONObject("serverContent")
@@ -264,7 +634,6 @@ class GeminiLiveClient(
                 onEvent(LiveEvent.AudioChunk(decoded))
               }
             } else if (part.has("text") && !part.optBoolean("thought", false)) {
-              // Fallback only if outputTranscription wasn't emitted
               val fallbackText = part.optString("text")
               if (fallbackText.isNotEmpty() && outputTx == null) {
                 onEvent(LiveEvent.ModelTranscript(fallbackText, isFinished = false))
@@ -293,7 +662,9 @@ class GeminiLiveClient(
         }
       }
     } catch (e: Exception) {
-      Log.e(TAG, "Failed to parse Live API message", e)
+      val raw = "JsonParseError: ${e.message} | payload=${rawJson.take(400)}"
+      Log.e(TAG, raw, e)
+      onEvent(LiveEvent.DebugLog(raw))
     }
   }
 }

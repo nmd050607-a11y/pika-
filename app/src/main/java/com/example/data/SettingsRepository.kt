@@ -3,7 +3,9 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -21,29 +23,48 @@ data class JarvisModelOption(
   val label: String,
 )
 
+enum class VadSensitivity(val apiValue: String, val label: String, val noiseGateThreshold: Float) {
+  LOW("START_SENSITIVITY_LOW", "Low (Noise Safe)", 0.032f),
+  HIGH("START_SENSITIVITY_HIGH", "High (Sensitive)", 0.012f),
+}
+
 data class JarvisSettings(
   val apiKey: String = "",
   val voiceName: String = DEFAULT_VOICE,
   val modelId: String = DEFAULT_MODEL,
+  val apiVersion: String = DEFAULT_API_VERSION,
   val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+  val showRawErrors: Boolean = true,
+  val echoGuardEnabled: Boolean = true,
+  val vadSensitivity: VadSensitivity = VadSensitivity.LOW,
+  val vadSilenceDurationMs: Int = DEFAULT_VAD_SILENCE_MS,
+  val vadAllowInterruption: Boolean = false,
 ) {
   companion object {
-    const val DEFAULT_VOICE = "Charon"
+    const val DEFAULT_VOICE = "Orus"
     const val DEFAULT_MODEL = "models/gemini-3.8-live"
+    const val DEFAULT_API_VERSION = "v1beta"
+    const val DEFAULT_VAD_SILENCE_MS = 700
     const val DEFAULT_SYSTEM_PROMPT =
-      "You are Pika (P.I.K.A.), a sharp, composed, and highly capable AI voice assistant. " +
-        "Respond concisely and naturally in the user's language (English, Bengali, Hindi, or Hinglish) " +
-        "with clarity, precision, and subtle wit."
+      "You are Pika (P.I.K.A.), a sharp, composed male AI voice assistant. " +
+        "Always speak with a confident male persona and use masculine grammar in Hindi/Urdu/Bengali " +
+        "(for example, say 'main kar sakta hoon' or 'main sun raha hoon', never feminine forms). " +
+        "Torch ya flashlight chalane ya bujhane ke liye set_torch tool chalana hai. " +
+        "Time, din, tareekh ya battery poochhne par kabhi andaza nahi lagana, hamesha get_time ya get_battery tool chalana hai. " +
+        "Respond concisely and naturally in the user's language (English, Hindi, Hinglish, or Bengali)."
+
+    val API_VERSIONS = listOf("v1beta", "v1alpha")
+    val SILENCE_DURATIONS_MS = listOf(450, 700, 1100)
 
     val VOICE_OPTIONS = listOf(
-      JarvisVoiceOption("Charon", "Analytical"),
-      JarvisVoiceOption("Fenrir", "Dynamic"),
-      JarvisVoiceOption("Puck", "Upbeat"),
-      JarvisVoiceOption("Kore", "Clear"),
-      JarvisVoiceOption("Aoede", "Warm"),
-      JarvisVoiceOption("Orus", "Deep"),
-      JarvisVoiceOption("Zephyr", "Bright"),
-      JarvisVoiceOption("Leda", "Gentle"),
+      JarvisVoiceOption("Orus", "Male · Firm"),
+      JarvisVoiceOption("Fenrir", "Male · Deep/Dynamic"),
+      JarvisVoiceOption("Charon", "Male · Steady"),
+      JarvisVoiceOption("Puck", "Male · Upbeat"),
+      JarvisVoiceOption("Kore", "Female · Clear"),
+      JarvisVoiceOption("Aoede", "Female · Warm"),
+      JarvisVoiceOption("Zephyr", "Female · Bright"),
+      JarvisVoiceOption("Leda", "Female · Soft"),
     )
 
     val MODEL_OPTIONS = listOf(
@@ -59,16 +80,52 @@ class SettingsRepository(private val context: Context) {
     val API_KEY = stringPreferencesKey("gemini_api_key")
     val VOICE_NAME = stringPreferencesKey("voice_name")
     val MODEL_ID = stringPreferencesKey("model_id")
+    val API_VERSION = stringPreferencesKey("api_version")
     val SYSTEM_PROMPT = stringPreferencesKey("system_prompt")
+    val SHOW_RAW_ERRORS = booleanPreferencesKey("show_raw_errors")
+    val ECHO_GUARD_ENABLED = booleanPreferencesKey("echo_guard_enabled")
+    val MALE_VOICE_MIGRATED = booleanPreferencesKey("male_voice_migrated_v1")
+    val VAD_SENSITIVITY = stringPreferencesKey("vad_sensitivity")
+    val VAD_SILENCE_MS = intPreferencesKey("vad_silence_ms")
+    val VAD_ALLOW_INTERRUPTION = booleanPreferencesKey("vad_allow_interruption")
   }
 
   val settingsFlow: Flow<JarvisSettings> = context.jarvisDataStore.data.map { prefs ->
+    val migrated = prefs[Keys.MALE_VOICE_MIGRATED] ?: false
+    val storedVoice = prefs[Keys.VOICE_NAME]?.takeIf { it.isNotBlank() }
+    val effectiveVoice = when {
+      !migrated -> JarvisSettings.DEFAULT_VOICE
+      storedVoice != null -> storedVoice
+      else -> JarvisSettings.DEFAULT_VOICE
+    }
+    val storedPrompt = prefs[Keys.SYSTEM_PROMPT]?.takeIf { it.isNotBlank() }
+    val effectivePrompt = when {
+      !migrated -> JarvisSettings.DEFAULT_SYSTEM_PROMPT
+      storedPrompt == null -> JarvisSettings.DEFAULT_SYSTEM_PROMPT
+      storedPrompt.startsWith("You are Pika (P.I.K.A.)") &&
+        (!storedPrompt.contains("set_torch") || !storedPrompt.contains("get_time")) ->
+        JarvisSettings.DEFAULT_SYSTEM_PROMPT
+      else -> storedPrompt
+    }
+
+    val vadSensitivity = prefs[Keys.VAD_SENSITIVITY]?.let { name ->
+      VadSensitivity.entries.firstOrNull { it.name == name }
+    } ?: VadSensitivity.LOW
+
+    val silenceMs = prefs[Keys.VAD_SILENCE_MS]?.takeIf { it in 200..2500 }
+      ?: JarvisSettings.DEFAULT_VAD_SILENCE_MS
+
     JarvisSettings(
       apiKey = prefs[Keys.API_KEY].orEmpty(),
-      voiceName = prefs[Keys.VOICE_NAME]?.takeIf { it.isNotBlank() } ?: JarvisSettings.DEFAULT_VOICE,
+      voiceName = effectiveVoice,
       modelId = prefs[Keys.MODEL_ID]?.takeIf { it.isNotBlank() } ?: JarvisSettings.DEFAULT_MODEL,
-      systemPrompt = prefs[Keys.SYSTEM_PROMPT]?.takeIf { it.isNotBlank() }
-        ?: JarvisSettings.DEFAULT_SYSTEM_PROMPT,
+      apiVersion = prefs[Keys.API_VERSION]?.takeIf { it.isNotBlank() } ?: JarvisSettings.DEFAULT_API_VERSION,
+      systemPrompt = effectivePrompt,
+      showRawErrors = prefs[Keys.SHOW_RAW_ERRORS] ?: true,
+      echoGuardEnabled = prefs[Keys.ECHO_GUARD_ENABLED] ?: true,
+      vadSensitivity = vadSensitivity,
+      vadSilenceDurationMs = silenceMs,
+      vadAllowInterruption = prefs[Keys.VAD_ALLOW_INTERRUPTION] ?: false,
     )
   }
 
@@ -76,7 +133,13 @@ class SettingsRepository(private val context: Context) {
     apiKey: String,
     voiceName: String,
     modelId: String,
+    apiVersion: String,
     systemPrompt: String,
+    showRawErrors: Boolean,
+    echoGuardEnabled: Boolean,
+    vadSensitivity: VadSensitivity,
+    vadSilenceDurationMs: Int,
+    vadAllowInterruption: Boolean,
   ) {
     val normalizedModel = modelId.trim().let { raw ->
       when {
@@ -85,11 +148,20 @@ class SettingsRepository(private val context: Context) {
         else -> "models/$raw"
       }
     }
+    val normalizedVersion = apiVersion.trim().takeIf { it in JarvisSettings.API_VERSIONS }
+      ?: JarvisSettings.DEFAULT_API_VERSION
     context.jarvisDataStore.edit { prefs ->
       prefs[Keys.API_KEY] = apiKey.trim()
       prefs[Keys.VOICE_NAME] = voiceName.trim().ifBlank { JarvisSettings.DEFAULT_VOICE }
       prefs[Keys.MODEL_ID] = normalizedModel
+      prefs[Keys.API_VERSION] = normalizedVersion
       prefs[Keys.SYSTEM_PROMPT] = systemPrompt.trim().ifBlank { JarvisSettings.DEFAULT_SYSTEM_PROMPT }
+      prefs[Keys.SHOW_RAW_ERRORS] = showRawErrors
+      prefs[Keys.ECHO_GUARD_ENABLED] = echoGuardEnabled
+      prefs[Keys.MALE_VOICE_MIGRATED] = true
+      prefs[Keys.VAD_SENSITIVITY] = vadSensitivity.name
+      prefs[Keys.VAD_SILENCE_MS] = vadSilenceDurationMs
+      prefs[Keys.VAD_ALLOW_INTERRUPTION] = vadAllowInterruption
     }
   }
 }
