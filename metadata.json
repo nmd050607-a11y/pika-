@@ -1,0 +1,6 @@
+{
+  "name": "Pika",
+  "description": "Real-time voice AI assistant powered by Gemini 3.8 Live with a reactive arc-reactor orb, live dual transcripts, and voice/API settings.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
