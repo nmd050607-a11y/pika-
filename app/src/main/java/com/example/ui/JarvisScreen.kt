@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,13 +9,17 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -28,32 +33,25 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,13 +59,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -79,19 +89,8 @@ import com.example.ui.components.JarvisOrb
 import com.example.ui.components.RawErrorLogSheet
 import com.example.ui.components.SettingsSheet
 import com.example.ui.components.TranscriptChatSection
-import com.example.ui.theme.AmberPulse
-import com.example.ui.theme.ArcBlue
-import com.example.ui.theme.ArcCyan
-import com.example.ui.theme.CrimsonContainer
-import com.example.ui.theme.CrimsonStop
-import com.example.ui.theme.IceWhite
-import com.example.ui.theme.LiveEmerald
-import com.example.ui.theme.MistGray
-import com.example.ui.theme.ObsidianCard
-import com.example.ui.theme.ObsidianElevated
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.SlateBorder
-import com.example.ui.theme.VoidBlack
+import com.example.ui.components.claySurface
+import com.example.ui.theme.Theme
 import com.example.viewmodel.ConnectionState
 import com.example.viewmodel.JarvisUiState
 import com.example.viewmodel.JarvisViewModel
@@ -107,10 +106,22 @@ fun JarvisScreen(
   }
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val view = LocalView.current
   val lifecycleOwner = LocalLifecycleOwner.current
   var permissionError by remember { mutableStateOf<String?>(null) }
   var isAccessibilityEnabled by remember {
     mutableStateOf(JarvisAccessibilityService.isEnabled(context))
+  }
+
+  // Light system bar icons on the pastel Clay main screen; light icons on dark Settings/Logs.
+  val useLightSystemBars = !uiState.isSettingsOpen && !uiState.isRawLogsOpen
+  if (!view.isInEditMode) {
+    SideEffect {
+      val window = (view.context as? Activity)?.window ?: return@SideEffect
+      val controller = WindowCompat.getInsetsController(window, view)
+      controller.isAppearanceLightStatusBars = useLightSystemBars
+      controller.isAppearanceLightNavigationBars = useLightSystemBars
+    }
   }
 
   DisposableEffect(lifecycleOwner, context) {
@@ -170,40 +181,38 @@ fun JarvisScreen(
     }
   }
 
-  Scaffold(
-    containerColor = VoidBlack,
-    contentWindowInsets = WindowInsets.safeDrawing,
-  ) { innerPadding ->
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .background(
-          Brush.radialGradient(
-            colors = listOf(
-              ArcBlue.copy(alpha = 0.14f),
-              ObsidianSurface.copy(alpha = 0.65f),
-              VoidBlack,
-            ),
-          ),
-        )
-        .padding(innerPadding)
-        .imePadding(),
-    ) {
+  // Main 3D Clay Morphism Screen
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(
+        Brush.verticalGradient(
+          colors = listOf(Theme.clayBgTop, Theme.clayBgBottom),
+        ),
+      ),
+  ) {
+    // Soft blurry pastel blobs for gentle 3D clay atmospheric depth
+    ClayAmbientBackdrop(modifier = Modifier.fillMaxSize())
+
+    Scaffold(
+      containerColor = Color.Transparent,
+      contentWindowInsets = WindowInsets.safeDrawing,
+    ) { innerPadding ->
       Column(
         modifier = Modifier
           .fillMaxSize()
-          .padding(horizontal = 16.dp, vertical = 10.dp),
+          .padding(innerPadding)
+          .imePadding()
+          .padding(horizontal = 18.dp, vertical = 10.dp),
       ) {
-        JarvisTopHud(
+        ClayTopHeader(
           uiState = uiState,
-          onOpenRawLogs = { viewModel.openRawLogs() },
           onOpenSettings = { viewModel.openSettings() },
-          onClearChat = { viewModel.clearTranscript() },
         )
 
         val bannerMessage = permissionError ?: uiState.errorMessage
         AnimatedVisibility(visible = !bannerMessage.isNullOrBlank()) {
-          ErrorBanner(
+          ClayErrorBanner(
             message = bannerMessage.orEmpty(),
             rawDetail = if (uiState.settings.showRawErrors) uiState.rawErrorDetail else null,
             onOpenRawLogs = { viewModel.openRawLogs() },
@@ -215,10 +224,15 @@ fun JarvisScreen(
           )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-          val isWideLayout = maxWidth >= 700.dp
+        BoxWithConstraints(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth(),
+        ) {
+          val availableWidth = maxWidth
+          val isWideLayout = availableWidth >= 700.dp
 
           if (isWideLayout) {
             Row(
@@ -231,24 +245,32 @@ fun JarvisScreen(
                   .weight(0.46f)
                   .fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.SpaceBetween,
               ) {
-                JarvisOrb(
-                  connectionState = uiState.connectionState,
-                  audioLevel = uiState.activeAudioLevel,
-                  onClick = onStartOrStopClick,
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-                ControlDeck(
+                Box(
+                  modifier = Modifier.weight(1f),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  val orbSize = (availableWidth * 0.28f).coerceIn(176.dp, 250.dp)
+                  JarvisOrb(
+                    connectionState = uiState.connectionState,
+                    audioLevel = uiState.activeAudioLevel,
+                    isThinking = uiState.isThinking,
+                    onClick = onStartOrStopClick,
+                    modifier = Modifier.size(orbSize),
+                  )
+                }
+                ClayBottomBar(
                   uiState = uiState,
-                  onStartOrStop = onStartOrStopClick,
                   onToggleMute = { viewModel.toggleMute() },
-                  onToggleSpeaker = { viewModel.toggleSpeaker() },
+                  onStartOrStop = onStartOrStopClick,
+                  onClearChat = { viewModel.clearTranscript() },
                 )
               }
 
               TranscriptChatSection(
                 messages = uiState.messages,
+                assistantName = uiState.settings.assistantName,
                 isSessionActive = uiState.isSessionActive,
                 hasApiKey = uiState.settings.apiKey.isNotBlank(),
                 onSendText = { viewModel.sendTextPrompt(it) },
@@ -258,46 +280,44 @@ fun JarvisScreen(
               )
             }
           } else {
+            val orbSize = (maxWidth * Theme.orbWidthFraction).coerceIn(170.dp, 240.dp)
             Column(
               modifier = Modifier.fillMaxSize(),
               horizontalAlignment = Alignment.CenterHorizontally,
             ) {
               Box(
                 modifier = Modifier
-                  .weight(0.46f)
-                  .fillMaxWidth(),
+                  .fillMaxWidth()
+                  .padding(vertical = 2.dp),
                 contentAlignment = Alignment.Center,
               ) {
-                Column(
-                  horizontalAlignment = Alignment.CenterHorizontally,
-                  verticalArrangement = Arrangement.Center,
-                ) {
-                  JarvisOrb(
-                    connectionState = uiState.connectionState,
-                    audioLevel = uiState.activeAudioLevel,
-                    onClick = onStartOrStopClick,
-                    modifier = Modifier.weight(1f, fill = false),
-                  )
-                  Spacer(modifier = Modifier.height(12.dp))
-                  ControlDeck(
-                    uiState = uiState,
-                    onStartOrStop = onStartOrStopClick,
-                    onToggleMute = { viewModel.toggleMute() },
-                    onToggleSpeaker = { viewModel.toggleSpeaker() },
-                  )
-                }
+                JarvisOrb(
+                  connectionState = uiState.connectionState,
+                  audioLevel = uiState.activeAudioLevel,
+                  isThinking = uiState.isThinking,
+                  onClick = onStartOrStopClick,
+                  modifier = Modifier.size(orbSize),
+                )
               }
-
-              Spacer(modifier = Modifier.height(12.dp))
 
               TranscriptChatSection(
                 messages = uiState.messages,
+                assistantName = uiState.settings.assistantName,
                 isSessionActive = uiState.isSessionActive,
                 hasApiKey = uiState.settings.apiKey.isNotBlank(),
                 onSendText = { viewModel.sendTextPrompt(it) },
                 modifier = Modifier
-                  .weight(0.54f)
+                  .weight(1f)
                   .fillMaxWidth(),
+              )
+
+              Spacer(modifier = Modifier.height(10.dp))
+
+              ClayBottomBar(
+                uiState = uiState,
+                onToggleMute = { viewModel.toggleMute() },
+                onStartOrStop = onStartOrStopClick,
+                onClearChat = { viewModel.clearTranscript() },
               )
             }
           }
@@ -306,6 +326,7 @@ fun JarvisScreen(
     }
   }
 
+  // Full-screen HUD Dark Settings Screen
   if (uiState.isSettingsOpen) {
     SettingsSheet(
       currentSettings = uiState.settings,
@@ -314,26 +335,31 @@ fun JarvisScreen(
       discoveredLiveModels = uiState.discoveredLiveModels,
       modelProbeRawOutput = uiState.modelProbeRawOutput,
       isAccessibilityEnabled = isAccessibilityEnabled,
+      hasRawError = uiState.rawErrorDetail != null,
       onOpenAccessibilitySettings = {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
       },
+      onOpenLogs = { viewModel.openRawLogs() },
+      memories = uiState.memories,
+      onDeleteMemory = { entry -> viewModel.deleteMemory(entry) },
       onProbeModels = { key, ver -> viewModel.probeAvailableModels(key, ver) },
       onDismiss = { viewModel.closeSettings() },
-      onSave = { apiKey, voice, model, apiVersion, prompt, showRawErrors, echoGuardEnabled, vadSensitivity, vadSilenceMs, vadInterrupt ->
+      onSave = { name, apiKey, voice, model, apiVersion, prompt, showRawErrors, echoGuardEnabled, vadSensitivity, vadSilenceMs, vadInterrupt ->
         viewModel.saveSettings(
-          apiKey,
-          voice,
-          model,
-          apiVersion,
-          prompt,
-          showRawErrors,
-          echoGuardEnabled,
-          vadSensitivity,
-          vadSilenceMs,
-          vadInterrupt,
+          assistantName = name,
+          apiKey = apiKey,
+          voiceName = voice,
+          modelId = model,
+          apiVersion = apiVersion,
+          systemPrompt = prompt,
+          showRawErrors = showRawErrors,
+          echoGuardEnabled = echoGuardEnabled,
+          vadSensitivity = vadSensitivity,
+          vadSilenceDurationMs = vadSilenceMs,
+          vadAllowInterruption = vadInterrupt,
         )
       },
     )
@@ -353,219 +379,276 @@ fun JarvisScreen(
 }
 
 @Composable
-private fun JarvisTopHud(
+private fun ClayAmbientBackdrop(modifier: Modifier = Modifier) {
+  Canvas(modifier = modifier) {
+    val w = size.width
+    val h = size.height
+
+    // Top-right soft pink glow
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = listOf(
+          Theme.clayBlobPink.copy(alpha = 0.55f),
+          Theme.clayBlobPink.copy(alpha = 0.18f),
+          Color.Transparent,
+        ),
+        center = Offset(w * 0.88f, h * 0.14f),
+        radius = w * 0.52f,
+      ),
+      radius = w * 0.52f,
+      center = Offset(w * 0.88f, h * 0.14f),
+    )
+
+    // Mid-left soft sky blue glow
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = listOf(
+          Theme.clayBlobBlue.copy(alpha = 0.52f),
+          Theme.clayBlobBlue.copy(alpha = 0.16f),
+          Color.Transparent,
+        ),
+        center = Offset(w * 0.12f, h * 0.44f),
+        radius = w * 0.58f,
+      ),
+      radius = w * 0.58f,
+      center = Offset(w * 0.12f, h * 0.44f),
+    )
+
+    // Bottom-right soft lavender purple glow
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = listOf(
+          Theme.clayBlobPurple.copy(alpha = 0.50f),
+          Theme.clayBlobPurple.copy(alpha = 0.16f),
+          Color.Transparent,
+        ),
+        center = Offset(w * 0.82f, h * 0.84f),
+        radius = w * 0.56f,
+      ),
+      radius = w * 0.56f,
+      center = Offset(w * 0.82f, h * 0.84f),
+    )
+  }
+}
+
+@Composable
+private fun ClayTopHeader(
   uiState: JarvisUiState,
-  onOpenRawLogs: () -> Unit,
   onOpenSettings: () -> Unit,
-  onClearChat: () -> Unit,
 ) {
-  val shortModel = uiState.settings.modelId.substringAfterLast("/")
-  val statusColor = when (uiState.connectionState) {
-    ConnectionState.IDLE -> MistGray
-    ConnectionState.CONNECTING -> AmberPulse
-    ConnectionState.LISTENING -> LiveEmerald
-    ConnectionState.SPEAKING -> ArcCyan
-    ConnectionState.MUTED -> AmberPulse
-    ConnectionState.ERROR -> CrimsonStop
+  val statusText = when {
+    uiState.connectionState == ConnectionState.CONNECTING -> stringResource(R.string.status_connecting)
+    uiState.connectionState == ConnectionState.SPEAKING -> stringResource(R.string.status_speaking)
+    uiState.connectionState == ConnectionState.LISTENING && uiState.isThinking ->
+      stringResource(R.string.status_thinking)
+    uiState.connectionState == ConnectionState.LISTENING -> stringResource(R.string.status_listening)
+    uiState.connectionState == ConnectionState.MUTED -> stringResource(R.string.status_muted)
+    else -> stringResource(R.string.status_offline)
   }
 
+  val statusDotColor = when {
+    uiState.connectionState == ConnectionState.CONNECTING -> Theme.orbThinkBottom
+    uiState.connectionState == ConnectionState.SPEAKING -> Theme.orbBlue
+    uiState.connectionState == ConnectionState.LISTENING && uiState.isThinking -> Theme.orbThinkTop
+    uiState.connectionState == ConnectionState.LISTENING -> Theme.orbListenTop
+    uiState.connectionState == ConnectionState.MUTED -> Theme.hudAmber
+    uiState.connectionState == ConnectionState.ERROR -> Theme.orbErrorBottom
+    else -> Theme.clayTextSecondary.copy(alpha = 0.55f)
+  }
+
+  val headerTitle = uiState.settings.assistantName
+    .ifBlank { "Jarvis" }
+    .uppercase()
+
   Row(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(vertical = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
     Column(modifier = Modifier.weight(1f)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-          modifier = Modifier
-            .size(9.dp)
-            .clip(CircleShape)
-            .background(statusColor),
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-          text = stringResource(R.string.hud_title),
-          style = MaterialTheme.typography.headlineSmall,
-          color = IceWhite,
-        )
-      }
-      Spacer(modifier = Modifier.height(2.dp))
       Text(
-        text = "$shortModel · ${uiState.settings.voiceName} · ${uiState.settings.apiVersion}",
-        style = MaterialTheme.typography.labelSmall,
-        color = MistGray,
+        text = headerTitle,
+        style = MaterialTheme.typography.headlineSmall.copy(
+          letterSpacing = 4.sp,
+          fontWeight = FontWeight.Bold,
+        ),
+        color = Theme.clayTextPrimary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
+      Spacer(modifier = Modifier.height(3.dp))
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+          modifier = Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(statusDotColor),
+        )
+        Spacer(modifier = Modifier.width(7.dp))
+        Text(
+          text = statusText,
+          style = MaterialTheme.typography.labelMedium,
+          color = Theme.clayTextSecondary,
+          modifier = Modifier.testTag("status_line_text"),
+        )
+      }
     }
 
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      if (uiState.messages.isNotEmpty()) {
-        IconButton(
-          onClick = onClearChat,
-          colors = IconButtonDefaults.iconButtonColors(
-            containerColor = ObsidianCard,
-            contentColor = MistGray,
-          ),
+    Box {
+      ClayRoundButton(
+        size = Theme.headerButtonSize,
+        color = Theme.clayWhite,
+        icon = Icons.Rounded.Settings,
+        iconTint = Theme.clayTextPrimary,
+        contentDescription = stringResource(R.string.open_settings_cd),
+        onClick = onOpenSettings,
+        modifier = Modifier.testTag("settings_button"),
+      )
+      if (uiState.settings.apiKey.isBlank()) {
+        Box(
           modifier = Modifier
-            .size(48.dp)
-            .testTag("clear_chat_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.DeleteSweep,
-            contentDescription = stringResource(R.string.clear_transcript_cd),
-          )
-        }
-      }
-
-      Box {
-        IconButton(
-          onClick = onOpenRawLogs,
-          colors = IconButtonDefaults.iconButtonColors(
-            containerColor = ObsidianCard,
-            contentColor = if (uiState.rawErrorDetail != null) CrimsonStop else MistGray,
-          ),
-          modifier = Modifier
-            .size(48.dp)
-            .testTag("raw_logs_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Terminal,
-            contentDescription = stringResource(R.string.open_raw_logs_cd),
-          )
-        }
-        if (uiState.rawErrorDetail != null) {
-          Box(
-            modifier = Modifier
-              .align(Alignment.TopEnd)
-              .padding(6.dp)
-              .size(10.dp)
-              .clip(CircleShape)
-              .background(CrimsonStop),
-          )
-        }
-      }
-
-      Box {
-        IconButton(
-          onClick = onOpenSettings,
-          colors = IconButtonDefaults.iconButtonColors(
-            containerColor = ObsidianCard,
-            contentColor = ArcCyan,
-          ),
-          modifier = Modifier
-            .size(48.dp)
-            .testTag("settings_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Settings,
-            contentDescription = stringResource(R.string.open_settings_cd),
-          )
-        }
-        if (uiState.settings.apiKey.isBlank()) {
-          Box(
-            modifier = Modifier
-              .align(Alignment.TopEnd)
-              .padding(6.dp)
-              .size(10.dp)
-              .clip(CircleShape)
-              .background(AmberPulse),
-          )
-        }
+            .align(Alignment.TopEnd)
+            .padding(2.dp)
+            .size(11.dp)
+            .clip(CircleShape)
+            .background(Theme.hudAmber),
+        )
       }
     }
   }
 }
 
 @Composable
-private fun ControlDeck(
+private fun ClayBottomBar(
   uiState: JarvisUiState,
-  onStartOrStop: () -> Unit,
   onToggleMute: () -> Unit,
-  onToggleSpeaker: () -> Unit,
+  onStartOrStop: () -> Unit,
+  onClearChat: () -> Unit,
 ) {
   Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(bottom = 6.dp),
+    horizontalArrangement = Arrangement.SpaceEvenly,
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    AnimatedVisibility(visible = uiState.isSessionActive) {
-      IconButton(
-        onClick = onToggleMute,
-        colors = IconButtonDefaults.iconButtonColors(
-          containerColor = if (uiState.isMuted) CrimsonContainer else ObsidianCard,
-          contentColor = if (uiState.isMuted) CrimsonStop else IceWhite,
-        ),
-        modifier = Modifier
-          .size(48.dp)
-          .testTag("mute_button"),
-      ) {
-        Icon(
-          imageVector = if (uiState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-          contentDescription = if (uiState.isMuted) {
-            stringResource(R.string.unmute_mic_cd)
-          } else {
-            stringResource(R.string.mute_mic_cd)
-          },
-        )
-      }
-    }
+    // Left: Mute toggle
+    ClayRoundButton(
+      size = Theme.dockSmallButtonSize,
+      color = if (uiState.isMuted) Theme.chipFailedBg else Theme.clayWhite,
+      icon = if (uiState.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+      iconTint = if (uiState.isMuted) Theme.chipFailedInk else Theme.clayTextPrimary,
+      contentDescription = if (uiState.isMuted) {
+        stringResource(R.string.unmute_mic_cd)
+      } else {
+        stringResource(R.string.mute_mic_cd)
+      },
+      onClick = onToggleMute,
+      modifier = Modifier.testTag("mute_button"),
+    )
 
-    Button(
-      onClick = onStartOrStop,
-      shape = CircleShape,
-      colors = ButtonDefaults.buttonColors(
-        containerColor = if (uiState.isSessionActive) CrimsonStop else ArcCyan,
-        contentColor = if (uiState.isSessionActive) IceWhite else VoidBlack,
-      ),
-      contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-      modifier = Modifier
-        .height(50.dp)
-        .testTag("start_stop_button"),
-    ) {
-      Icon(
-        imageVector = if (uiState.isSessionActive) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-        contentDescription = null,
-      )
-      Spacer(modifier = Modifier.width(8.dp))
-      Text(
-        text = if (uiState.isSessionActive) {
+    // Center: Largest Start / Stop button with subtle cyan glow when active
+    Box(contentAlignment = Alignment.Center) {
+      if (uiState.isSessionActive) {
+        Canvas(modifier = Modifier.size(Theme.dockPrimaryButtonSize + 24.dp)) {
+          drawCircle(
+            brush = Brush.radialGradient(
+              colors = listOf(
+                Theme.orbCyan.copy(alpha = 0.48f),
+                Theme.orbBlue.copy(alpha = 0.16f),
+                Color.Transparent,
+              ),
+            ),
+          )
+        }
+      }
+
+      ClayRoundButton(
+        size = Theme.dockPrimaryButtonSize,
+        color = if (uiState.isSessionActive) Theme.orbBlue else Theme.orbCyan,
+        icon = if (uiState.isSessionActive) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+        iconTint = Color.White,
+        iconSize = 32.dp,
+        contentDescription = if (uiState.isSessionActive) {
           stringResource(R.string.action_stop_session)
         } else {
           stringResource(R.string.action_start_session)
         },
-        style = MaterialTheme.typography.titleMedium,
+        onClick = onStartOrStop,
+        modifier = Modifier.testTag("start_stop_button"),
       )
     }
 
-    AnimatedVisibility(visible = uiState.isSessionActive) {
-      IconButton(
-        onClick = onToggleSpeaker,
-        colors = IconButtonDefaults.iconButtonColors(
-          containerColor = if (uiState.isSpeakerOn) ObsidianElevated else ObsidianCard,
-          contentColor = if (uiState.isSpeakerOn) ArcCyan else MistGray,
-        ),
-        modifier = Modifier
-          .size(48.dp)
-          .testTag("speaker_button"),
-      ) {
-        Icon(
-          imageVector = if (uiState.isSpeakerOn) {
-            Icons.AutoMirrored.Rounded.VolumeUp
-          } else {
-            Icons.Rounded.Hearing
-          },
-          contentDescription = stringResource(R.string.toggle_speaker_cd),
-        )
-      }
-    }
+    // Right: Clear Chat button
+    ClayRoundButton(
+      size = Theme.dockSmallButtonSize,
+      color = Theme.clayWhite,
+      icon = Icons.Rounded.DeleteSweep,
+      iconTint = Theme.clayTextPrimary,
+      contentDescription = stringResource(R.string.clear_transcript_cd),
+      onClick = onClearChat,
+      modifier = Modifier.testTag("clear_chat_button"),
+    )
   }
 }
 
 @Composable
-private fun ErrorBanner(
+private fun ClayRoundButton(
+  size: Dp,
+  color: Color,
+  icon: ImageVector,
+  iconTint: Color,
+  contentDescription: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  iconSize: Dp = 24.dp,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val scale by animateFloatAsState(
+    targetValue = if (isPressed) 0.92f else 1f,
+    animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
+    label = "clay_button_press",
+  )
+
+  Box(
+    contentAlignment = Alignment.Center,
+    modifier = modifier
+      .size(size)
+      .graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+      }
+      .claySurface(
+        color = color,
+        isCircle = true,
+        depth = if (isPressed) Theme.clayDepthPressed else Theme.clayDepthDefault,
+        pressed = isPressed,
+      )
+      .clip(CircleShape)
+      .clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        role = Role.Button,
+        onClick = onClick,
+      )
+      .semantics {
+        this.contentDescription = contentDescription
+      },
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = iconTint,
+      modifier = Modifier.size(iconSize),
+    )
+  }
+}
+
+@Composable
+private fun ClayErrorBanner(
   message: String,
   rawDetail: String?,
   onOpenRawLogs: () -> Unit,
@@ -573,66 +656,65 @@ private fun ErrorBanner(
   onDismiss: () -> Unit,
 ) {
   Spacer(modifier = Modifier.height(8.dp))
-  Surface(
-    shape = RoundedCornerShape(14.dp),
-    color = CrimsonContainer.copy(alpha = 0.92f),
-    border = BorderStroke(1.dp, CrimsonStop.copy(alpha = 0.7f)),
+  Column(
     modifier = Modifier
       .fillMaxWidth()
+      .claySurface(
+        color = Theme.chipFailedBg,
+        cornerRadius = Theme.clayCorner,
+        depth = 8.dp,
+      )
+      .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 6.dp)
       .testTag("error_banner"),
   ) {
-    Column(modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 6.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-          text = message,
-          style = MaterialTheme.typography.bodyMedium,
-          color = IceWhite,
-          modifier = Modifier.weight(1f),
-        )
-        IconButton(
-          onClick = onDismiss,
-          modifier = Modifier.size(48.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Close,
-            contentDescription = stringResource(R.string.dismiss_error_cd),
-            tint = IceWhite,
-          )
-        }
-      }
-
-      if (!rawDetail.isNullOrBlank()) {
-        SelectionContainer {
-          Text(
-            text = rawDetail,
-            style = MaterialTheme.typography.labelSmall,
-            color = IceWhite.copy(alpha = 0.85f),
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-              .padding(end = 8.dp, bottom = 4.dp)
-              .testTag("error_banner_raw_detail"),
-          )
-        }
-      }
-
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodyMedium,
+        color = Theme.chipFailedInk,
+        modifier = Modifier.weight(1f),
+      )
+      IconButton(
+        onClick = onDismiss,
+        modifier = Modifier.size(48.dp),
       ) {
-        TextButton(onClick = onOpenRawLogs) {
-          Text(
-            text = stringResource(R.string.action_view_raw_logs),
-            style = MaterialTheme.typography.labelMedium,
-            color = ArcCyan,
-          )
-        }
-        TextButton(onClick = onOpenSettings) {
-          Text(
-            text = stringResource(R.string.action_open_settings),
-            style = MaterialTheme.typography.labelMedium,
-            color = AmberPulse,
-          )
-        }
+        Icon(
+          imageVector = Icons.Rounded.Close,
+          contentDescription = stringResource(R.string.dismiss_error_cd),
+          tint = Theme.chipFailedInk,
+        )
+      }
+    }
+
+    if (!rawDetail.isNullOrBlank()) {
+      SelectionContainer {
+        Text(
+          text = rawDetail,
+          style = MaterialTheme.typography.labelSmall,
+          color = Theme.chipFailedInk.copy(alpha = 0.85f),
+          maxLines = 4,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier
+            .padding(end = 8.dp, bottom = 4.dp)
+            .testTag("error_banner_raw_detail"),
+        )
+      }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      TextButton(onClick = onOpenRawLogs) {
+        Text(
+          text = stringResource(R.string.action_view_raw_logs),
+          style = MaterialTheme.typography.labelMedium,
+          color = Theme.orbBlue,
+        )
+      }
+      TextButton(onClick = onOpenSettings) {
+        Text(
+          text = stringResource(R.string.action_open_settings),
+          style = MaterialTheme.typography.labelMedium,
+          color = Theme.chipFailedInk,
+        )
       }
     }
   }

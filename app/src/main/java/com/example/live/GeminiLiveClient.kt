@@ -639,6 +639,68 @@ class GeminiLiveClient(
       )
       put("parameters", playYoutubeParams)
     }
+    val rememberParams = JSONObject().apply {
+      put("type", "OBJECT")
+      put(
+        "properties",
+        JSONObject().apply {
+          put(
+            "fact",
+            JSONObject().apply {
+              put("type", "STRING")
+              put("description", "Yaad rakhne wali ek poori line jaise 'User ka naam Hunter hai'")
+            },
+          )
+        },
+      )
+      put("required", JSONArray().put("fact"))
+    }
+    val rememberDeclaration = JSONObject().apply {
+      put("name", "remember")
+      put(
+        "description",
+        "Jab user kahe kuch yaad rakho ya apne baare me koi pakki baat bataye (naam, pasand, kaam) tab ye chalana hai.",
+      )
+      put("parameters", rememberParams)
+    }
+    val forgetParams = JSONObject().apply {
+      put("type", "OBJECT")
+      put(
+        "properties",
+        JSONObject().apply {
+          put(
+            "about",
+            JSONObject().apply {
+              put("type", "STRING")
+              put("description", "Jis baat ya topic ko bhoolna/hatana hai")
+            },
+          )
+        },
+      )
+      put("required", JSONArray().put("about"))
+    }
+    val forgetDeclaration = JSONObject().apply {
+      put("name", "forget")
+      put(
+        "description",
+        "Jab user kisi yaad ki hui baat ko bhoolne ya hatane ko bole tab ye chalana hai.",
+      )
+      put("parameters", forgetParams)
+    }
+    val listMemoriesDeclaration = JSONObject().apply {
+      put("name", "list_memories")
+      put(
+        "description",
+        "Jab user poochhe ki tumhe uske baare me kya-kya yaad hai tab ye chalana hai. Isme koi parameter nahi hai.",
+      )
+      put(
+        "parameters",
+        JSONObject().apply {
+          put("type", "OBJECT")
+          put("properties", JSONObject())
+        },
+      )
+    }
     val declarations = JSONArray()
       .put(setTorchDeclaration)
       .put(getTimeDeclaration)
@@ -647,6 +709,9 @@ class GeminiLiveClient(
       .put(setVolumeDeclaration)
       .put(whatsappDeclaration)
       .put(playYoutubeDeclaration)
+      .put(rememberDeclaration)
+      .put(forgetDeclaration)
+      .put(listMemoriesDeclaration)
     return JSONArray().put(
       JSONObject().apply {
         put("functionDeclarations", declarations)

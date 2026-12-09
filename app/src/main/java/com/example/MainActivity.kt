@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.example.memory.Memory
 import com.example.ui.JarvisScreen
 import com.example.ui.theme.JarvisTheme
 import com.example.whatsapp.WhatsAppMessenger
@@ -75,6 +76,28 @@ class MainActivity : ComponentActivity() {
         context = this,
         rawQuery = args.optString("query", ""),
       )
+      "remember" -> {
+        val fact = args.optString("fact", "").trim()
+        val saved = Memory(this).add(fact)
+        if (saved != null) "yaad rakh liya: ${saved.text}" else "yaad rakhne ke liye baat khali hai"
+      }
+      "forget" -> {
+        val about = args.optString("about", "").trim()
+        val removed = Memory(this).remove(about)
+        if (removed.isNotEmpty()) {
+          "bhool gaya: ${removed.joinToString("; ") { it.text }}"
+        } else {
+          "is baare me koi yaad nahi mili: $about"
+        }
+      }
+      "list_memories" -> {
+        val all = Memory(this).all()
+        if (all.isEmpty()) {
+          "abhi koi yaad save nahi hai"
+        } else {
+          "yaadein (${all.size}): ${all.joinToString(" | ") { it.text }}"
+        }
+      }
       else -> "unknown tool: $name"
     }
   }

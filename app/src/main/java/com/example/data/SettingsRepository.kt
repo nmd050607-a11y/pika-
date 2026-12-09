@@ -29,6 +29,7 @@ enum class VadSensitivity(val apiValue: String, val label: String, val noiseGate
 }
 
 data class JarvisSettings(
+  val assistantName: String = DEFAULT_ASSISTANT_NAME,
   val apiKey: String = "",
   val voiceName: String = DEFAULT_VOICE,
   val modelId: String = DEFAULT_MODEL,
@@ -41,6 +42,7 @@ data class JarvisSettings(
   val vadAllowInterruption: Boolean = true,
 ) {
   companion object {
+    const val DEFAULT_ASSISTANT_NAME = "Jarvis"
     const val DEFAULT_VOICE = "Orus"
     const val DEFAULT_MODEL = "models/gemini-3.8-live"
     const val DEFAULT_API_VERSION = "v1beta"
@@ -55,6 +57,7 @@ data class JarvisSettings(
         "Awaaz kam ya zyada karne ke liye set_volume tool chalana hai. " +
         "WhatsApp message ke liye whatsapp_message tool chalao, aur bhej diya tabhi bolo jab tool ka nateeja yahi kahe. " +
         "YouTube par gaana ya video chalane ke liye play_youtube tool chalao, aur gaana chala diya tabhi bolo jab tool ka nateeja chala diya kahe. " +
+        "Jab user kahe yaad rakho, ya apne baare me koi pakki baat bataye (naam, pasand, kaam), to remember chalao; yaad wali baat ka jawab neeche di hui list se do, andaza mat lagao. " +
         "Respond concisely and naturally in the user's language (English, Hindi, Hinglish, or Bengali)."
 
     val API_VERSIONS = listOf("v1beta", "v1alpha")
@@ -81,6 +84,7 @@ data class JarvisSettings(
 
 class SettingsRepository(private val context: Context) {
   private object Keys {
+    val ASSISTANT_NAME = stringPreferencesKey("assistant_name")
     val API_KEY = stringPreferencesKey("gemini_api_key")
     val VOICE_NAME = stringPreferencesKey("voice_name")
     val MODEL_ID = stringPreferencesKey("model_id")
@@ -114,7 +118,8 @@ class SettingsRepository(private val context: Context) {
           !storedPrompt.contains("open_app") ||
           !storedPrompt.contains("set_volume") ||
           !storedPrompt.contains("whatsapp_message") ||
-          !storedPrompt.contains("play_youtube")) ->
+          !storedPrompt.contains("play_youtube") ||
+          !storedPrompt.contains("remember")) ->
         JarvisSettings.DEFAULT_SYSTEM_PROMPT
       else -> storedPrompt
     }
@@ -137,6 +142,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     JarvisSettings(
+      assistantName = prefs[Keys.ASSISTANT_NAME]?.trim()?.takeIf { it.isNotBlank() }
+        ?: JarvisSettings.DEFAULT_ASSISTANT_NAME,
       apiKey = prefs[Keys.API_KEY].orEmpty(),
       voiceName = effectiveVoice,
       modelId = prefs[Keys.MODEL_ID]?.takeIf { it.isNotBlank() } ?: JarvisSettings.DEFAULT_MODEL,
@@ -151,6 +158,7 @@ class SettingsRepository(private val context: Context) {
   }
 
   suspend fun saveSettings(
+    assistantName: String,
     apiKey: String,
     voiceName: String,
     modelId: String,
@@ -172,6 +180,7 @@ class SettingsRepository(private val context: Context) {
     val normalizedVersion = apiVersion.trim().takeIf { it in JarvisSettings.API_VERSIONS }
       ?: JarvisSettings.DEFAULT_API_VERSION
     context.jarvisDataStore.edit { prefs ->
+      prefs[Keys.ASSISTANT_NAME] = assistantName.trim().ifBlank { JarvisSettings.DEFAULT_ASSISTANT_NAME }
       prefs[Keys.API_KEY] = apiKey.trim()
       prefs[Keys.VOICE_NAME] = voiceName.trim().ifBlank { JarvisSettings.DEFAULT_VOICE }
       prefs[Keys.MODEL_ID] = normalizedModel

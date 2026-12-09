@@ -9,6 +9,8 @@ import com.example.data.SettingsRepository
 import com.example.data.VadSensitivity
 import com.example.live.GeminiLiveClient
 import com.example.live.LiveEvent
+import com.example.memory.Memory
+import com.example.memory.MemoryEntry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,16 +36,25 @@ enum class SpeakerRole {
   JARVIS,
 }
 
+enum class ToolCallStatus {
+  RUNNING,
+  SUCCESS,
+  FAILED,
+}
+
 data class TranscriptMessage(
   val id: String = UUID.randomUUID().toString(),
   val role: SpeakerRole,
   val text: String,
   val isStreaming: Boolean = true,
   val timestampMs: Long = System.currentTimeMillis(),
+  val toolName: String? = null,
+  val toolStatus: ToolCallStatus? = null,
 )
 
 data class JarvisUiState(
   val connectionState: ConnectionState = ConnectionState.IDLE,
+  val isThinking: Boolean = false,
   val messages: List<TranscriptMessage> = emptyList(),
   val userAudioLevel: Float = 0f,
   val modelAudioLevel: Float = 0f,
@@ -59,6 +70,7 @@ data class JarvisUiState(
   val isProbingModels: Boolean = false,
   val discoveredLiveModels: List<String> = emptyList(),
   val modelProbeRawOutput: String? = null,
+  val memories: List<MemoryEntry> = emptyList(),
 ) {
   val isSessionActive: Boolean
     get() = connectionState == ConnectionState.CONNECTING ||
@@ -67,10 +79,10 @@ data class JarvisUiState(
       connectionState == ConnectionState.MUTED
 
   val activeAudioLevel: Float
-    get() = when (connectionState) {
-      ConnectionState.SPEAKING -> modelAudioLevel.coerceAtLeast(0.18f)
-      ConnectionState.LISTENING -> userAudioLevel
-      ConnectionState.CONNECTING -> 0.25f
+    get() = when {
+      connectionState == ConnectionState.SPEAKING -> modelAudioLevel.coerceAtLeast(0.18f)
+      connectionState == ConnectionState.LISTENING -> userAudioLevel
+      connectionState == ConnectionState.CONNECTING || isThinking -> 0.25f
       else -> 0f
     }
 }
@@ -80,9 +92,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
   private val settingsRepository = SettingsRepository(application)
   private val liveClient = GeminiLiveClient()
   private val audioEngine = JarvisAudioEngine(application)
+  private val memory = Memory(application)
   private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
-  private val _uiState = MutableStateFlow(JarvisUiState())
+  private val _uiState = MutableStateFlow(JarvisUiState(memories = memory.all()))
   val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
 
   private var activeUserMessageId: String? = null
@@ -103,7 +116,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun openSettings(notice: String? = null) {
-    _uiState.update { it.copy(isSettingsOpen = true, settingsNotice = notice) }
+    _uiState.update {
+      it.copy(
+        isSettingsOpen = true,
+        settingsNotice = notice,
+        memories = memory.all(),
+      )
+    }
+  }
+
+  fun deleteMemory(entry: MemoryEntry) {
+    if (memory.removeEntry(entry)) {
+      _uiState.update { it.copy(memories = memory.all()) }
+    }
   }
 
   fun closeSettings() {
@@ -123,6 +148,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun saveSettings(
+    assistantName: String,
     apiKey: String,
     voiceName: String,
     modelId: String,
@@ -136,6 +162,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
   ) {
     viewModelScope.launch {
       settingsRepository.saveSettings(
+        assistantName = assistantName,
         apiKey = apiKey,
         voiceName = voiceName,
         modelId = modelId,
@@ -187,7 +214,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     if (current.isSessionActive) return
 
     if (current.settings.apiKey.isBlank()) {
-      openSettings("Enter your Gemini API key to activate Pika.")
+      openSettings("Enter your Gemini API key to activate ${current.settings.assistantName}.")
       return
     }
 
@@ -200,6 +227,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update {
       it.copy(
         connectionState = ConnectionState.CONNECTING,
+        isThinking = false,
         isMuted = false,
         userAudioLevel = 0f,
         modelAudioLevel = 0f,
@@ -208,12 +236,34 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
       )
     }
 
+    val assistantName = current.settings.assistantName
+      .trim()
+      .ifBlank { JarvisSettings.DEFAULT_ASSISTANT_NAME }
+    val rawPrompt = current.settings.systemPrompt.trim()
+    val namedPrompt = if (rawPrompt.startsWith("You are Pika (P.I.K.A.)")) {
+      rawPrompt.replaceFirst("You are Pika (P.I.K.A.)", "You are $assistantName")
+    } else {
+      "Your name is $assistantName.\n$rawPrompt"
+    }
+
+    val savedMemories = memory.all()
+    val effectiveSystemPrompt = buildString {
+      append(namedPrompt)
+      if (savedMemories.isNotEmpty()) {
+        append("\n\nUser ke baare me jo tumhe yaad hai:\n")
+        savedMemories.forEach { entry ->
+          append("- ")
+          appendLine(entry.text)
+        }
+      }
+    }.trim()
+
     liveClient.connect(
       apiKey = current.settings.apiKey,
       modelId = current.settings.modelId,
       apiVersion = current.settings.apiVersion,
       voiceName = current.settings.voiceName,
-      systemPrompt = current.settings.systemPrompt,
+      systemPrompt = effectiveSystemPrompt,
       vadSensitivity = current.settings.vadSensitivity,
       vadSilenceDurationMs = current.settings.vadSilenceDurationMs,
       vadAllowInterruption = current.settings.vadAllowInterruption,
@@ -234,6 +284,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update {
       it.copy(
         connectionState = ConnectionState.IDLE,
+        isThinking = false,
         userAudioLevel = 0f,
         modelAudioLevel = 0f,
         isMuted = false,
@@ -277,7 +328,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
       text = trimmed,
       isStreaming = false,
     )
-    _uiState.update { it.copy(messages = it.messages + msg) }
+    _uiState.update { it.copy(messages = it.messages + msg, isThinking = true) }
     liveClient.sendTextMessage(trimmed)
   }
 
@@ -310,6 +361,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
           it.copy(
             connectionState = if (it.isMuted) ConnectionState.MUTED else ConnectionState.LISTENING,
+            isThinking = false,
             errorMessage = null,
           )
         }
@@ -338,13 +390,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
       is LiveEvent.AudioChunk -> {
         audioEngine.enqueuePlayback(event.pcmBytes)
-        if (_uiState.value.connectionState != ConnectionState.SPEAKING) {
-          _uiState.update { it.copy(connectionState = ConnectionState.SPEAKING) }
+        if (_uiState.value.connectionState != ConnectionState.SPEAKING || _uiState.value.isThinking) {
+          _uiState.update {
+            it.copy(
+              connectionState = ConnectionState.SPEAKING,
+              isThinking = false,
+            )
+          }
         }
       }
 
       is LiveEvent.UserTranscript -> {
         finalizeModelTurn()
+        if (event.isFinished) {
+          _uiState.update { it.copy(isThinking = true) }
+        }
         appendOrUpdateTranscript(
           role = SpeakerRole.USER,
           delta = event.text,
@@ -354,6 +414,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
       is LiveEvent.ModelTranscript -> {
         finalizeUserTurn()
+        _uiState.update { it.copy(isThinking = false) }
         appendOrUpdateTranscript(
           role = SpeakerRole.JARVIS,
           delta = event.text,
@@ -362,20 +423,47 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
       }
 
       is LiveEvent.ToolCalls -> {
+        _uiState.update { it.copy(isThinking = true) }
         event.calls.forEach { call ->
+          val chipId = UUID.randomUUID().toString()
+          val runningChip = TranscriptMessage(
+            id = chipId,
+            role = SpeakerRole.JARVIS,
+            text = "chal raha hai...",
+            isStreaming = false,
+            toolName = call.name,
+            toolStatus = ToolCallStatus.RUNNING,
+          )
+          _uiState.update { it.copy(messages = it.messages + runningChip) }
+
+          var threwException = false
           val result = try {
             toolCallHandler?.invoke(call.name, call.args) ?: "tool handler unavailable"
           } catch (e: Exception) {
+            threwException = true
             "tool failed: ${e.localizedMessage ?: e.javaClass.simpleName}"
+          }
+          val status = if (threwException || isToolFailure(call.name, result)) {
+            ToolCallStatus.FAILED
+          } else {
+            ToolCallStatus.SUCCESS
           }
           appendLog("ToolCall ${call.name}(${call.args}) -> $result")
           liveClient.sendToolResponse(id = call.id, name = call.name, result = result)
-          val chatLine = TranscriptMessage(
-            role = SpeakerRole.JARVIS,
-            text = "⚡ $result",
-            isStreaming = false,
-          )
-          _uiState.update { it.copy(messages = it.messages + chatLine) }
+          if (call.name == "remember" || call.name == "forget") {
+            _uiState.update { it.copy(memories = memory.all()) }
+          }
+          _uiState.update { state ->
+            state.copy(
+              messages = state.messages.map { msg ->
+                if (msg.id == chipId) {
+                  msg.copy(text = result, toolStatus = status)
+                } else {
+                  msg
+                }
+              },
+            )
+          }
         }
       }
 
@@ -386,6 +474,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
           state.copy(
             modelAudioLevel = 0f,
+            isThinking = false,
             connectionState = if (state.isMuted) ConnectionState.MUTED else ConnectionState.LISTENING,
           )
         }
@@ -394,15 +483,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
       is LiveEvent.TurnComplete -> {
         finalizeUserTurn()
         finalizeModelTurn()
-        if (!isAudioPlaying) {
-          _uiState.update { state ->
-            if (state.isSessionActive) {
-              state.copy(
-                connectionState = if (state.isMuted) ConnectionState.MUTED else ConnectionState.LISTENING,
-              )
-            } else {
-              state
-            }
+        _uiState.update { state ->
+          if (state.isSessionActive && !isAudioPlaying) {
+            state.copy(
+              isThinking = false,
+              connectionState = if (state.isMuted) ConnectionState.MUTED else ConnectionState.LISTENING,
+            )
+          } else {
+            state.copy(isThinking = false)
           }
         }
       }
@@ -415,11 +503,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
           if (state.connectionState != ConnectionState.ERROR) {
             state.copy(
               connectionState = ConnectionState.IDLE,
+              isThinking = false,
               userAudioLevel = 0f,
               modelAudioLevel = 0f,
             )
           } else {
-            state
+            state.copy(isThinking = false)
           }
         }
       }
@@ -428,6 +517,24 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         stopWithError(event.message, event.rawDetail)
       }
     }
+  }
+
+  private fun isToolFailure(toolName: String, result: String): Boolean {
+    if (toolName == "list_memories" && result.contains("abhi koi yaad save nahi hai", ignoreCase = true)) {
+      return false
+    }
+    val lower = result.lowercase(Locale.ROOT)
+    return lower.contains("failed") ||
+      lower.contains("unavailable") ||
+      lower.contains("unknown tool") ||
+      lower.contains("nahi mili") ||
+      lower.contains("nahi mila") ||
+      lower.contains("nahi hai") ||
+      lower.contains("band hai") ||
+      lower.contains("khud chuno") ||
+      lower.contains("khud dabao") ||
+      lower.contains("khali hai") ||
+      lower.contains("multiple")
   }
 
   private fun appendLog(line: String) {
