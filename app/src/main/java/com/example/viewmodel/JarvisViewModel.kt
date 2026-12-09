@@ -88,9 +88,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
   private var activeUserMessageId: String? = null
   private var activeModelMessageId: String? = null
   private var isAudioPlaying = false
-  private var toolCallHandler: ((String, JSONObject) -> String)? = null
+  private var toolCallHandler: (suspend (String, JSONObject) -> String)? = null
 
-  fun setToolCallHandler(handler: (String, JSONObject) -> String) {
+  fun setToolCallHandler(handler: suspend (String, JSONObject) -> String) {
     toolCallHandler = handler
   }
 
@@ -300,7 +300,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  private fun handleLiveEvent(event: LiveEvent) {
+  private suspend fun handleLiveEvent(event: LiveEvent) {
     when (event) {
       is LiveEvent.DebugLog -> {
         appendLog(event.line)

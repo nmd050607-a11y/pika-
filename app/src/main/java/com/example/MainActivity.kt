@@ -1,10 +1,12 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -12,14 +14,30 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import com.example.ui.JarvisScreen
 import com.example.ui.theme.JarvisTheme
+import com.example.whatsapp.WhatsAppMessenger
+import com.example.youtube.YouTubePlayer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
+
+  private var pendingContactsPermission: CompletableDeferred<Boolean>? = null
+
+  private val contactsPermissionLauncher = registerForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    pendingContactsPermission?.complete(granted)
+    pendingContactsPermission = null
+  }
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge(
@@ -33,14 +51,45 @@ class MainActivity : ComponentActivity() {
     }
   }
 
-  private fun onToolCall(name: String, args: JSONObject): String {
+  private suspend fun onToolCall(name: String, args: JSONObject): String {
     return when (name) {
       "set_torch" -> handleSetTorch(args.optBoolean("on", false))
       "get_time" -> handleGetTime()
       "get_battery" -> handleGetBattery()
       "open_app" -> handleOpenApp(args.optString("name", ""))
+      "set_volume" -> {
+        val rawPercent = if (args.has("percent") && !args.isNull("percent")) {
+          args.optDouble("percent", 50.0).roundToInt()
+        } else {
+          50
+        }
+        handleSetVolume(rawPercent)
+      }
+      "whatsapp_message" -> WhatsAppMessenger.sendMessage(
+        context = this,
+        rawName = args.optString("name", ""),
+        rawMessage = args.optString("message", ""),
+        ensureContactsPermission = ::ensureContactsPermission,
+      )
+      "play_youtube" -> YouTubePlayer.playQuery(
+        context = this,
+        rawQuery = args.optString("query", ""),
+      )
       else -> "unknown tool: $name"
     }
+  }
+
+  private suspend fun ensureContactsPermission(): Boolean {
+    if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) ==
+      PackageManager.PERMISSION_GRANTED
+    ) {
+      return true
+    }
+    pendingContactsPermission?.complete(false)
+    val deferred = CompletableDeferred<Boolean>()
+    pendingContactsPermission = deferred
+    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+    return withTimeoutOrNull(60_000L) { deferred.await() } == true
   }
 
   private fun handleSetTorch(turnOn: Boolean): String {
@@ -75,21 +124,90 @@ class MainActivity : ComponentActivity() {
   private fun handleGetBattery(): String {
     return try {
       val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-      val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-      val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+      if (batteryIntent == null) {
+        return "battery failed: battery status unavailable"
+      }
+
+      val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+      val scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
       val percent = if (level >= 0 && scale > 0) {
         (level * 100) / scale
       } else {
         val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
         batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
       }
-      val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-      val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-        status == BatteryManager.BATTERY_STATUS_FULL
-      val chargeText = if (isCharging) "charging" else "not charging"
-      "Battery $percent%, $chargeText"
+
+      val plugged = batteryIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+      val status = batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+
+      val powerSource = when {
+        (plugged and BatteryManager.BATTERY_PLUGGED_AC) != 0 -> "AC"
+        (plugged and BatteryManager.BATTERY_PLUGGED_USB) != 0 -> "USB"
+        (plugged and BatteryManager.BATTERY_PLUGGED_WIRELESS) != 0 -> "wireless"
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+          (plugged and BatteryManager.BATTERY_PLUGGED_DOCK) != 0 -> "dock"
+        else -> null
+      }
+
+      val isFull = status == BatteryManager.BATTERY_STATUS_FULL
+      val isCharging = plugged != 0 ||
+        status == BatteryManager.BATTERY_STATUS_CHARGING ||
+        isFull
+
+      when {
+        isFull && powerSource != null ->
+          "Battery $percent%, poori charge, charger laga hai ($powerSource se)"
+        isFull && isCharging ->
+          "Battery $percent%, poori charge, charger laga hai"
+        isFull ->
+          "Battery $percent%, poori charge, charger nahi laga"
+        isCharging && powerSource != null ->
+          "Battery $percent%, charger laga hai ($powerSource se charging)"
+        isCharging ->
+          "Battery $percent%, charger laga hai (charging)"
+        else ->
+          "Battery $percent%, charger nahi laga (not charging)"
+      }
     } catch (e: Exception) {
       "battery failed: ${e.localizedMessage ?: e.javaClass.simpleName}"
+    }
+  }
+
+  private fun handleSetVolume(rawPercent: Int): String {
+    return try {
+      val clampedPercent = rawPercent.coerceIn(0, 100)
+      val audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+
+      val musicMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+      var actualPercent = clampedPercent
+      if (musicMax > 0) {
+        val musicTarget = ((clampedPercent / 100.0) * musicMax).roundToInt().coerceIn(0, musicMax)
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, musicTarget, 0)
+        val currentMusic = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        actualPercent = ((currentMusic * 100.0) / musicMax).roundToInt()
+      }
+
+      val callMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+      if (callMax > 0) {
+        val callMin = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          audioManager.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL)
+        } else {
+          0
+        }
+        val callRange = (callMax - callMin).coerceAtLeast(1)
+        val callTarget = (callMin + (clampedPercent / 100.0) * callRange)
+          .roundToInt()
+          .coerceIn(callMin, callMax)
+        try {
+          audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, callTarget, 0)
+        } catch (_: Exception) {
+          // Some OEMs disallow call volume change outside active call; media stream is already set.
+        }
+      }
+
+      "volume set to $actualPercent% (media & call)"
+    } catch (e: Exception) {
+      "volume failed: ${e.localizedMessage ?: e.javaClass.simpleName}"
     }
   }
 

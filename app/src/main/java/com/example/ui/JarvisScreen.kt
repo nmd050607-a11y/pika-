@@ -1,7 +1,10 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -49,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,9 +68,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.accessibility.JarvisAccessibilityService
 import com.example.ui.components.JarvisOrb
 import com.example.ui.components.RawErrorLogSheet
 import com.example.ui.components.SettingsSheet
@@ -91,7 +99,7 @@ import org.json.JSONObject
 
 @Composable
 fun JarvisScreen(
-  onToolCall: (String, JSONObject) -> String = { name, _ -> "unhandled tool: $name" },
+  onToolCall: suspend (String, JSONObject) -> String = { name, _ -> "unhandled tool: $name" },
   viewModel: JarvisViewModel = viewModel(),
 ) {
   LaunchedEffect(onToolCall) {
@@ -99,7 +107,40 @@ fun JarvisScreen(
   }
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   var permissionError by remember { mutableStateOf<String?>(null) }
+  var isAccessibilityEnabled by remember {
+    mutableStateOf(JarvisAccessibilityService.isEnabled(context))
+  }
+
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        isAccessibilityEnabled = JarvisAccessibilityService.isEnabled(context)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
+
+  val contactsPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { _ -> }
+
+  LaunchedEffect(context) {
+    val permPrefs = context.getSharedPreferences("jarvis_perm_prefs", Context.MODE_PRIVATE)
+    val alreadyPrompted = permPrefs.getBoolean("contacts_permission_requested", false)
+    val hasContactsPermission = ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.READ_CONTACTS,
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasContactsPermission && !alreadyPrompted) {
+      permPrefs.edit().putBoolean("contacts_permission_requested", true).apply()
+      contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+    }
+  }
 
   val micPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
@@ -272,6 +313,13 @@ fun JarvisScreen(
       isProbingModels = uiState.isProbingModels,
       discoveredLiveModels = uiState.discoveredLiveModels,
       modelProbeRawOutput = uiState.modelProbeRawOutput,
+      isAccessibilityEnabled = isAccessibilityEnabled,
+      onOpenAccessibilitySettings = {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+      },
       onProbeModels = { key, ver -> viewModel.probeAvailableModels(key, ver) },
       onDismiss = { viewModel.closeSettings() },
       onSave = { apiKey, voice, model, apiVersion, prompt, showRawErrors, echoGuardEnabled, vadSensitivity, vadSilenceMs, vadInterrupt ->

@@ -52,6 +52,9 @@ data class JarvisSettings(
         "Torch ya flashlight chalane ya bujhane ke liye set_torch tool chalana hai. " +
         "Time, din, tareekh ya battery poochhne par kabhi andaza nahi lagana, hamesha get_time ya get_battery tool chalana hai. " +
         "Koi app kholne ke liye open_app tool chalana hai. " +
+        "Awaaz kam ya zyada karne ke liye set_volume tool chalana hai. " +
+        "WhatsApp message ke liye whatsapp_message tool chalao, aur bhej diya tabhi bolo jab tool ka nateeja yahi kahe. " +
+        "YouTube par gaana ya video chalane ke liye play_youtube tool chalao, aur gaana chala diya tabhi bolo jab tool ka nateeja chala diya kahe. " +
         "Respond concisely and naturally in the user's language (English, Hindi, Hinglish, or Bengali)."
 
     val API_VERSIONS = listOf("v1beta", "v1alpha")
@@ -106,7 +109,10 @@ class SettingsRepository(private val context: Context) {
       storedPrompt.startsWith("You are Pika (P.I.K.A.)") &&
         (!storedPrompt.contains("set_torch") ||
           !storedPrompt.contains("get_time") ||
-          !storedPrompt.contains("open_app")) ->
+          !storedPrompt.contains("open_app") ||
+          !storedPrompt.contains("set_volume") ||
+          !storedPrompt.contains("whatsapp_message") ||
+          !storedPrompt.contains("play_youtube")) ->
         JarvisSettings.DEFAULT_SYSTEM_PROMPT
       else -> storedPrompt
     }

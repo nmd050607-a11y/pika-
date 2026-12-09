@@ -27,7 +27,8 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 private const val TAG = "JarvisAudioEngine"
-private const val ECHO_TAIL_COOLDOWN_MS = 480L
+private const val ECHO_TAIL_COOLDOWN_MS = 300L
+private const val PLAYBACK_BARGE_IN_THRESHOLD = 0.24f
 
 class JarvisAudioEngine(context: Context) {
 
@@ -234,28 +235,42 @@ class JarvisAudioEngine(context: Context) {
             isPlaybackOrTailActive &&
             !isHeadsetConnected()
 
-          if (isMuted || gateForEcho) {
+          if (isMuted) {
             lastVoiceDetectedMs = 0L
             onInputLevel(0f)
           } else {
             val rms = computeNormalizedRms(buffer, read)
             val now = SystemClock.elapsedRealtime()
-            if (rms >= vadNoiseGateThreshold) {
-              lastVoiceDetectedMs = now
-            }
-            val sinceSpeech = now - lastVoiceDetectedMs
-            when {
-              lastVoiceDetectedMs > 0L && sinceSpeech <= speechHangoverMs -> {
+            val zeroFrame = if (read == silenceBytes.size) silenceBytes else ByteArray(read)
+
+            if (gateForEcho) {
+              if (rms >= PLAYBACK_BARGE_IN_THRESHOLD) {
+                lastVoiceDetectedMs = now
                 onInputLevel(rms)
                 onAudioCaptured(buffer.copyOf(read))
-              }
-              lastVoiceDetectedMs > 0L && sinceSpeech <= speechHangoverMs + silenceTailMs -> {
-                // Send clean zeroed silence frames so server VAD detects end-of-turn cleanly
+              } else {
+                lastVoiceDetectedMs = 0L
                 onInputLevel(0f)
-                onAudioCaptured(if (read == silenceBytes.size) silenceBytes else ByteArray(read))
+                onAudioCaptured(zeroFrame)
               }
-              else -> {
-                onInputLevel(0f)
+            } else {
+              if (rms >= vadNoiseGateThreshold) {
+                lastVoiceDetectedMs = now
+              }
+              val sinceSpeech = now - lastVoiceDetectedMs
+              when {
+                lastVoiceDetectedMs > 0L && sinceSpeech <= speechHangoverMs -> {
+                  onInputLevel(rms)
+                  onAudioCaptured(buffer.copyOf(read))
+                }
+                lastVoiceDetectedMs > 0L && sinceSpeech <= speechHangoverMs + silenceTailMs -> {
+                  // Send clean zeroed silence frames so server VAD detects end-of-turn cleanly
+                  onInputLevel(0f)
+                  onAudioCaptured(zeroFrame)
+                }
+                else -> {
+                  onInputLevel(0f)
+                }
               }
             }
           }
@@ -433,7 +448,7 @@ class JarvisAudioEngine(context: Context) {
       } else {
         audioManager.isSpeakerphoneOn = false
       }
-      audioManager.mode = previousAudioMode
+      audioManager.mode = AudioManager.MODE_NORMAL
     } catch (e: Exception) {
       Log.w(TAG, "restoreAudioRouting failed", e)
     } finally {

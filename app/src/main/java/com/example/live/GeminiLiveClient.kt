@@ -560,11 +560,93 @@ class GeminiLiveClient(
       )
       put("parameters", openAppParams)
     }
+    val setVolumeParams = JSONObject().apply {
+      put("type", "OBJECT")
+      put(
+        "properties",
+        JSONObject().apply {
+          put(
+            "percent",
+            JSONObject().apply {
+              put("type", "INTEGER")
+              put("description", "Media volume percentage 0 se 100 ke beech (0 = mute, 100 = full)")
+            },
+          )
+        },
+      )
+      put("required", JSONArray().put("percent"))
+    }
+    val setVolumeDeclaration = JSONObject().apply {
+      put("name", "set_volume")
+      put(
+        "description",
+        "Jab user phone ki awaaz (media volume) kam, zyada, mute ya kisi percent par set karne ko bole tab ye chalana hai.",
+      )
+      put("parameters", setVolumeParams)
+    }
+    val whatsappParams = JSONObject().apply {
+      put("type", "OBJECT")
+      put(
+        "properties",
+        JSONObject().apply {
+          put(
+            "name",
+            JSONObject().apply {
+              put("type", "STRING")
+              put("description", "Contact ka naam jisko WhatsApp message bhejna hai jaise user ne bola")
+            },
+          )
+          put(
+            "message",
+            JSONObject().apply {
+              put("type", "STRING")
+              put("description", "WhatsApp par bhejne wala poora message text")
+            },
+          )
+        },
+      )
+      put("required", JSONArray().put("name").put("message"))
+    }
+    val whatsappDeclaration = JSONObject().apply {
+      put("name", "whatsapp_message")
+      put(
+        "description",
+        "Jab user kisi contact ko WhatsApp par message bhejne ko bole tab ye chalana hai. Jarvis contact dhoondh kar WhatsApp me message khud bhejta hai.",
+      )
+      put("parameters", whatsappParams)
+    }
+    val playYoutubeParams = JSONObject().apply {
+      put("type", "OBJECT")
+      put(
+        "properties",
+        JSONObject().apply {
+          put(
+            "query",
+            JSONObject().apply {
+              put("type", "STRING")
+              put("description", "YouTube par search aur play karne wale gaane ya video ka naam")
+            },
+          )
+        },
+      )
+      put("required", JSONArray().put("query"))
+    }
+    val playYoutubeDeclaration = JSONObject().apply {
+      put("name", "play_youtube")
+      put(
+        "description",
+        "Jab user YouTube par koi gaana, music ya video chalane ko bole tab ye chalana hai.",
+      )
+      put("parameters", playYoutubeParams)
+    }
     val declarations = JSONArray()
       .put(setTorchDeclaration)
       .put(getTimeDeclaration)
       .put(getBatteryDeclaration)
       .put(openAppDeclaration)
+      .put(setVolumeDeclaration)
+      .put(whatsappDeclaration)
+      .put(playYoutubeDeclaration)
     return JSONArray().put(
       JSONObject().apply {
         put("functionDeclarations", declarations)

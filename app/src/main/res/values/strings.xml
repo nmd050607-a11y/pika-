@@ -55,4 +55,10 @@
     <string name="settings_reset_persona">Reset</string>
     <string name="raw_logs_title">RAW DIAGNOSTICS</string>
     <string name="raw_logs_empty">No connection logs yet. Tap START LIVE to inspect the WebSocket handshake.</string>
+    <string name="accessibility_service_label">Pika Auto-Control</string>
+    <string name="accessibility_service_description">Allows Pika to tap Send in WhatsApp and play the first real search video in YouTube when requested.</string>
+    <string name="settings_accessibility_label">WHATSAPP AUTO-SEND ACCESSIBILITY</string>
+    <string name="settings_accessibility_button">Accessibility on karo</string>
+    <string name="settings_accessibility_enabled">Enabled · Pika can tap Send automatically</string>
+    <string name="settings_accessibility_disabled">Disabled · Tap below to enable in Accessibility settings</string>
 </resources>

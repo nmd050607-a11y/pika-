@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -77,6 +78,8 @@ fun SettingsSheet(
   isProbingModels: Boolean,
   discoveredLiveModels: List<String>,
   modelProbeRawOutput: String?,
+  isAccessibilityEnabled: Boolean,
+  onOpenAccessibilitySettings: () -> Unit,
   onProbeModels: (apiKey: String, apiVersion: String) -> Unit,
   onDismiss: () -> Unit,
   onSave: (
@@ -643,7 +646,74 @@ fun SettingsSheet(
         }
       }
 
-      // 6. Pika Persona Instruction
+      // 6b. WhatsApp Auto-Send Accessibility Shortcut
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = ObsidianCard,
+        border = BorderStroke(
+          1.dp,
+          if (isAccessibilityEnabled) LiveEmerald.copy(alpha = 0.45f) else SlateBorder,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+              imageVector = Icons.Rounded.AccessibilityNew,
+              contentDescription = null,
+              tint = if (isAccessibilityEnabled) LiveEmerald else ArcCyan,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.settings_accessibility_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isAccessibilityEnabled) LiveEmerald else ArcCyan,
+              )
+              Text(
+                text = stringResource(
+                  if (isAccessibilityEnabled) {
+                    R.string.settings_accessibility_enabled
+                  } else {
+                    R.string.settings_accessibility_disabled
+                  },
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MistGray,
+              )
+            }
+          }
+          OutlinedButton(
+            onClick = onOpenAccessibilitySettings,
+            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.7f)),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("accessibility_settings_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AccessibilityNew,
+              contentDescription = null,
+              tint = ArcCyan,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = stringResource(R.string.settings_accessibility_button),
+              style = MaterialTheme.typography.labelLarge,
+              color = ArcCyan,
+            )
+          }
+        }
+      }
+
+      // 7. Pika Persona Instruction
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
           modifier = Modifier.fillMaxWidth(),
