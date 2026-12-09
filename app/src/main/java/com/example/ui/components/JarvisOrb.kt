@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.EmotionState
 import com.example.ui.theme.Theme
 import com.example.viewmodel.ConnectionState
 import kotlin.math.PI
@@ -45,13 +46,15 @@ import kotlin.math.sin
 /**
  * 3D Clay Morphism sphere orb with smooth squash-and-stretch audio reactivity,
  * glossy top-left specular highlight, soft responsive drop shadow underneath,
- * and three distinct pastel state palettes (Listening, Thinking, Speaking).
+ * and three distinct pastel state palettes (Listening, Thinking, Speaking)
+ * subtly tinted by the assistant's active emotion.
  */
 @Composable
 fun JarvisOrb(
   connectionState: ConnectionState,
   audioLevel: Float,
   isThinking: Boolean = false,
+  emotionState: EmotionState = EmotionState(),
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -96,16 +99,25 @@ fun JarvisOrb(
   val isThinkingState = connectionState == ConnectionState.CONNECTING ||
     (isThinking && connectionState == ConnectionState.LISTENING)
 
+  val emotionKey = emotionState.assistantEmotion.lowercase()
+  val (emotionTopTint, emotionBottomTint) = when (emotionKey) {
+    "cheerful", "enthusiastic" -> Theme.orbCheerTop to Theme.orbCheerBottom
+    "playful" -> Theme.orbPlayfulTop to Theme.orbPlayfulBottom
+    "calm_supportive", "empathetic" -> Theme.orbCalmTop to Theme.orbCalmBottom
+    "warm_caring" -> Theme.orbWarmTop to Theme.orbWarmBottom
+    else -> Theme.orbCyan to Theme.orbBlue
+  }
+
   val topHighlightColor by animateColorAsState(
     targetValue = when {
       connectionState == ConnectionState.ERROR -> Theme.orbErrorTop
       connectionState == ConnectionState.MUTED -> Theme.orbMutedTop
       isThinkingState -> Theme.orbThinkTop
       connectionState == ConnectionState.LISTENING -> Theme.orbListenTop
-      connectionState == ConnectionState.SPEAKING -> Theme.orbCyan
-      else -> Theme.orbCyan
+      connectionState == ConnectionState.SPEAKING -> emotionTopTint
+      else -> emotionTopTint
     },
-    animationSpec = tween(durationMillis = 420),
+    animationSpec = tween(durationMillis = 480),
     label = "orb_top_color",
   )
 
@@ -115,10 +127,10 @@ fun JarvisOrb(
       connectionState == ConnectionState.MUTED -> Theme.orbMutedBottom
       isThinkingState -> Theme.orbThinkBottom
       connectionState == ConnectionState.LISTENING -> Theme.orbListenBottom
-      connectionState == ConnectionState.SPEAKING -> Theme.orbBlue
-      else -> Theme.orbBlue
+      connectionState == ConnectionState.SPEAKING -> emotionBottomTint
+      else -> emotionBottomTint
     },
-    animationSpec = tween(durationMillis = 420),
+    animationSpec = tween(durationMillis = 480),
     label = "orb_bottom_color",
   )
 

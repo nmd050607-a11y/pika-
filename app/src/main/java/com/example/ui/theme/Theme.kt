@@ -53,6 +53,14 @@ object Theme {
   val orbMutedBottom = ClayOrbMutedBottom
   val orbErrorTop = ClayOrbErrorTop
   val orbErrorBottom = ClayOrbErrorBottom
+  val orbCheerTop = ClayOrbCheerTop
+  val orbCheerBottom = ClayOrbCheerBottom
+  val orbWarmTop = ClayOrbWarmTop
+  val orbWarmBottom = ClayOrbWarmBottom
+  val orbPlayfulTop = ClayOrbPlayfulTop
+  val orbPlayfulBottom = ClayOrbPlayfulBottom
+  val orbCalmTop = ClayOrbCalmTop
+  val orbCalmBottom = ClayOrbCalmBottom
 
   // Tool Chips
   val chipRunningBg = ClayChipYellow

@@ -59,3 +59,13 @@ val ClayChipGreen = Color(0xFFD6F7E5)
 val ClayChipGreenInk = Color(0xFF137347)
 val ClayChipRed = Color(0xFFFFDAE2)
 val ClayChipRedInk = Color(0xFFAD2341)
+
+// Subtle Emotion Orb Pastel Tints
+val ClayOrbCheerTop = Color(0xFF66F0D8)
+val ClayOrbCheerBottom = Color(0xFF47B5FF)
+val ClayOrbWarmTop = Color(0xFF8BE2F5)
+val ClayOrbWarmBottom = Color(0xFF6A8CF7)
+val ClayOrbPlayfulTop = Color(0xFF7AE5FF)
+val ClayOrbPlayfulBottom = Color(0xFF9378FF)
+val ClayOrbCalmTop = Color(0xFF7BE3D3)
+val ClayOrbCalmBottom = Color(0xFF5A9DF2)

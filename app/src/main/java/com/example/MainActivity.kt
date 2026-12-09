@@ -16,6 +16,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.example.data.EmotionState
+import com.example.data.SettingsRepository
 import com.example.memory.Memory
 import com.example.ui.JarvisScreen
 import com.example.ui.theme.JarvisTheme
@@ -97,6 +99,15 @@ class MainActivity : ComponentActivity() {
         } else {
           "yaadein (${all.size}): ${all.joinToString(" | ") { it.text }}"
         }
+      }
+      "set_emotion_state" -> {
+        val nextEmotion = EmotionState.normalize(
+          userFeeling = args.optString("user_feeling", EmotionState.DEFAULT_USER_FEELING),
+          assistantEmotion = args.optString("assistant_emotion", EmotionState.DEFAULT_ASSISTANT_EMOTION),
+          emojiIntensity = args.optString("emoji_intensity", EmotionState.DEFAULT_EMOJI_INTENSITY),
+        )
+        SettingsRepository(applicationContext).saveEmotionState(nextEmotion)
+        "mood: ${nextEmotion.userFeeling} -> ${nextEmotion.assistantEmotion} (${nextEmotion.emojiIntensity})"
       }
       else -> "unknown tool: $name"
     }

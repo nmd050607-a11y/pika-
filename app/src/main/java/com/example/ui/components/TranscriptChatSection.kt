@@ -59,6 +59,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.EmotionPersonaHelper
+import com.example.data.EmotionState
 import com.example.ui.theme.Theme
 import com.example.viewmodel.SpeakerRole
 import com.example.viewmodel.ToolCallStatus
@@ -68,6 +70,7 @@ import com.example.viewmodel.TranscriptMessage
 fun TranscriptChatSection(
   messages: List<TranscriptMessage>,
   assistantName: String,
+  emotionState: EmotionState,
   isSessionActive: Boolean,
   hasApiKey: Boolean,
   onSendText: (String) -> Unit,
@@ -134,11 +137,15 @@ fun TranscriptChatSection(
       ) {
         items(items = messages, key = { it.id }) { msg ->
           if (msg.toolName != null) {
-            ToolStatusChip(message = msg)
+            ToolStatusChip(
+              message = msg,
+              emotionState = emotionState,
+            )
           } else {
             ClayTranscriptBubble(
               message = msg,
               assistantName = assistantName,
+              emotionState = emotionState,
             )
           }
         }
@@ -231,6 +238,7 @@ fun TranscriptChatSection(
 private fun ClayTranscriptBubble(
   message: TranscriptMessage,
   assistantName: String,
+  emotionState: EmotionState,
 ) {
   var visible by remember(message.id) { mutableStateOf(false) }
   LaunchedEffect(message.id) { visible = true }
@@ -247,6 +255,19 @@ private fun ClayTranscriptBubble(
     stringResource(R.string.speaker_you)
   } else {
     assistantName.ifBlank { "Jarvis" }.uppercase()
+  }
+
+  val displayText = remember(message.id, message.text, message.isStreaming, isUser, emotionState) {
+    if (isUser) {
+      message.text
+    } else {
+      EmotionPersonaHelper.formatMessageWithEmotion(
+        rawText = message.text,
+        emotionState = emotionState,
+        messageId = message.id,
+        isStreaming = message.isStreaming,
+      )
+    }
   }
 
   Column(
@@ -282,7 +303,7 @@ private fun ClayTranscriptBubble(
         .padding(horizontal = 18.dp, vertical = 12.dp),
     ) {
       Text(
-        text = message.text,
+        text = displayText,
         style = MaterialTheme.typography.bodyLarge,
         color = Theme.clayTextPrimary,
       )
@@ -291,7 +312,10 @@ private fun ClayTranscriptBubble(
 }
 
 @Composable
-private fun ToolStatusChip(message: TranscriptMessage) {
+private fun ToolStatusChip(
+  message: TranscriptMessage,
+  emotionState: EmotionState,
+) {
   var visible by remember(message.id) { mutableStateOf(false) }
   LaunchedEffect(message.id) { visible = true }
   val fadeAlpha by animateFloatAsState(
@@ -301,15 +325,18 @@ private fun ToolStatusChip(message: TranscriptMessage) {
   )
 
   val status = message.toolStatus ?: ToolCallStatus.SUCCESS
-  val chipBg = when (status) {
-    ToolCallStatus.RUNNING -> Theme.chipRunningBg
-    ToolCallStatus.SUCCESS -> Theme.chipSuccessBg
-    ToolCallStatus.FAILED -> Theme.chipFailedBg
+  val isEmotionChip = message.toolName == "set_emotion_state" && status == ToolCallStatus.SUCCESS
+  val chipBg = when {
+    isEmotionChip -> Theme.clayElevated
+    status == ToolCallStatus.RUNNING -> Theme.chipRunningBg
+    status == ToolCallStatus.SUCCESS -> Theme.chipSuccessBg
+    else -> Theme.chipFailedBg
   }
-  val chipInk = when (status) {
-    ToolCallStatus.RUNNING -> Theme.chipRunningInk
-    ToolCallStatus.SUCCESS -> Theme.chipSuccessInk
-    ToolCallStatus.FAILED -> Theme.chipFailedInk
+  val chipInk = when {
+    isEmotionChip -> Theme.clayTextSecondary
+    status == ToolCallStatus.RUNNING -> Theme.chipRunningInk
+    status == ToolCallStatus.SUCCESS -> Theme.chipSuccessInk
+    else -> Theme.chipFailedInk
   }
 
   Box(
@@ -332,15 +359,23 @@ private fun ToolStatusChip(message: TranscriptMessage) {
         .padding(horizontal = 14.dp, vertical = 9.dp)
         .testTag("tool_chip_${message.toolName}"),
     ) {
-      when (status) {
-        ToolCallStatus.RUNNING -> {
+      when {
+        status == ToolCallStatus.RUNNING -> {
           CircularProgressIndicator(
             modifier = Modifier.size(15.dp),
             strokeWidth = 2.dp,
             color = chipInk,
           )
         }
-        ToolCallStatus.SUCCESS -> {
+        isEmotionChip -> {
+          Icon(
+            imageVector = Icons.Rounded.AutoAwesome,
+            contentDescription = null,
+            tint = Theme.orbBlue,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+        status == ToolCallStatus.SUCCESS -> {
           Icon(
             imageVector = Icons.Rounded.CheckCircle,
             contentDescription = null,
@@ -348,7 +383,7 @@ private fun ToolStatusChip(message: TranscriptMessage) {
             modifier = Modifier.size(16.dp),
           )
         }
-        ToolCallStatus.FAILED -> {
+        else -> {
           Icon(
             imageVector = Icons.Rounded.ErrorOutline,
             contentDescription = null,
@@ -358,8 +393,13 @@ private fun ToolStatusChip(message: TranscriptMessage) {
         }
       }
 
+      val labelText = if (isEmotionChip) {
+        "${EmotionPersonaHelper.badgeText(emotionState)} · ${message.text}"
+      } else {
+        "${message.toolName}: ${message.text}"
+      }
       Text(
-        text = "${message.toolName}: ${message.text}",
+        text = labelText,
         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
         color = chipInk,
       )

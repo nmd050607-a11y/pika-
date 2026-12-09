@@ -85,6 +85,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.accessibility.JarvisAccessibilityService
+import com.example.data.EmotionPersonaHelper
 import com.example.ui.components.JarvisOrb
 import com.example.ui.components.RawErrorLogSheet
 import com.example.ui.components.SettingsSheet
@@ -256,6 +257,7 @@ fun JarvisScreen(
                     connectionState = uiState.connectionState,
                     audioLevel = uiState.activeAudioLevel,
                     isThinking = uiState.isThinking,
+                    emotionState = uiState.settings.emotionState,
                     onClick = onStartOrStopClick,
                     modifier = Modifier.size(orbSize),
                   )
@@ -271,6 +273,7 @@ fun JarvisScreen(
               TranscriptChatSection(
                 messages = uiState.messages,
                 assistantName = uiState.settings.assistantName,
+                emotionState = uiState.settings.emotionState,
                 isSessionActive = uiState.isSessionActive,
                 hasApiKey = uiState.settings.apiKey.isNotBlank(),
                 onSendText = { viewModel.sendTextPrompt(it) },
@@ -295,6 +298,7 @@ fun JarvisScreen(
                   connectionState = uiState.connectionState,
                   audioLevel = uiState.activeAudioLevel,
                   isThinking = uiState.isThinking,
+                  emotionState = uiState.settings.emotionState,
                   onClick = onStartOrStopClick,
                   modifier = Modifier.size(orbSize),
                 )
@@ -303,6 +307,7 @@ fun JarvisScreen(
               TranscriptChatSection(
                 messages = uiState.messages,
                 assistantName = uiState.settings.assistantName,
+                emotionState = uiState.settings.emotionState,
                 isSessionActive = uiState.isSessionActive,
                 hasApiKey = uiState.settings.apiKey.isNotBlank(),
                 onSendText = { viewModel.sendTextPrompt(it) },
@@ -493,6 +498,25 @@ private fun ClayTopHeader(
           color = Theme.clayTextSecondary,
           modifier = Modifier.testTag("status_line_text"),
         )
+        if (uiState.isSessionActive || uiState.settings.emotionState.updatedAtMs > 0L) {
+          Spacer(modifier = Modifier.width(8.dp))
+          Box(
+            modifier = Modifier
+              .claySurface(
+                color = Theme.clayElevated,
+                cornerRadius = 12.dp,
+                depth = 4.dp,
+              )
+              .padding(horizontal = 8.dp, vertical = 2.dp),
+          ) {
+            Text(
+              text = EmotionPersonaHelper.badgeText(uiState.settings.emotionState),
+              style = MaterialTheme.typography.labelSmall,
+              color = Theme.clayTextPrimary,
+              modifier = Modifier.testTag("emotion_badge_text"),
+            )
+          }
+        }
       }
     }
 

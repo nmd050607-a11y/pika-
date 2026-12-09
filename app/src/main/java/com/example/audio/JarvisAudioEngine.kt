@@ -16,6 +16,7 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import com.example.data.EmotionPersonaHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -65,10 +66,30 @@ class JarvisAudioEngine(context: Context) {
     private set
 
   @Volatile
+  private var currentAssistantEmotion: String = "warm_caring"
+
+  @Volatile
   private var isPlaybackOrTailActive: Boolean = false
 
   @Volatile
   private var lastAudioChunkReceivedMs: Long = 0L
+
+  fun setEmotionTone(assistantEmotion: String) {
+    currentAssistantEmotion = assistantEmotion
+    audioTrack?.let { applyEmotionToneToTrack(it, assistantEmotion) }
+  }
+
+  private fun applyEmotionToneToTrack(track: AudioTrack, assistantEmotion: String) {
+    try {
+      val profile = EmotionPersonaHelper.audioToneFor(assistantEmotion)
+      val currentParams = track.playbackParams
+      currentParams.speed = profile.speed
+      currentParams.pitch = profile.pitch
+      track.playbackParams = currentParams
+    } catch (e: Exception) {
+      Log.d(TAG, "Emotion playback tone adjustment skipped: ${e.message}")
+    }
+  }
 
   fun startSession(
     speakerOn: Boolean,
@@ -302,6 +323,7 @@ class JarvisAudioEngine(context: Context) {
       .build()
 
     audioTrack = track
+    applyEmotionToneToTrack(track, currentAssistantEmotion)
     track.play()
     // Re-apply speaker routing once the active VOICE_COMMUNICATION stream starts
     applySpeakerRouting(isSpeakerOn)

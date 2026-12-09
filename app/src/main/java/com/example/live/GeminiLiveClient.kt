@@ -701,6 +701,53 @@ class GeminiLiveClient(
         },
       )
     }
+    val setEmotionParams = JSONObject().apply {
+      put("type", "OBJECT")
+      put(
+        "properties",
+        JSONObject().apply {
+          put(
+            "user_feeling",
+            JSONObject().apply {
+              put("type", "STRING")
+              put(
+                "description",
+                "User ki abhi ki feeling: 'happy', 'sad', 'stressed', 'angry', 'excited', 'tired', 'curious', ya 'neutral'",
+              )
+            },
+          )
+          put(
+            "assistant_emotion",
+            JSONObject().apply {
+              put("type", "STRING")
+              put(
+                "description",
+                "Jarvis ka abhi ka respond karne wala emotion: 'empathetic', 'cheerful', 'calm_supportive', 'playful', 'serious_helpful', 'enthusiastic', ya 'warm_caring'",
+              )
+            },
+          )
+          put(
+            "emoji_intensity",
+            JSONObject().apply {
+              put("type", "STRING")
+              put(
+                "description",
+                "Chat me emojis ki matra: 'none', 'subtle' (default), ya 'expressive'",
+              )
+            },
+          )
+        },
+      )
+      put("required", JSONArray().put("user_feeling").put("assistant_emotion"))
+    }
+    val setEmotionDeclaration = JSONObject().apply {
+      put("name", "set_emotion_state")
+      put(
+        "description",
+        "Jab user ki awaaz ya baat se uska mood/feeling samajh aaye ya conversation ka tone badle, tab ye tool chala kar user ki feeling aur apna matching response emotion set karo.",
+      )
+      put("parameters", setEmotionParams)
+    }
     val declarations = JSONArray()
       .put(setTorchDeclaration)
       .put(getTimeDeclaration)
@@ -712,6 +759,7 @@ class GeminiLiveClient(
       .put(rememberDeclaration)
       .put(forgetDeclaration)
       .put(listMemoriesDeclaration)
+      .put(setEmotionDeclaration)
     return JSONArray().put(
       JSONObject().apply {
         put("functionDeclarations", declarations)

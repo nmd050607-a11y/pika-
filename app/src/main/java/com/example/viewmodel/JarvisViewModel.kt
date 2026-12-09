@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.JarvisAudioEngine
+import com.example.data.EmotionState
 import com.example.data.JarvisSettings
 import com.example.data.SettingsRepository
 import com.example.data.VadSensitivity
@@ -110,6 +111,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
   init {
     viewModelScope.launch {
       settingsRepository.settingsFlow.collect { savedSettings ->
+        audioEngine.setEmotionTone(savedSettings.emotionState.assistantEmotion)
         _uiState.update { it.copy(settings = savedSettings) }
       }
     }
@@ -246,9 +248,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
       "Your name is $assistantName.\n$rawPrompt"
     }
 
+    val savedEmotion = current.settings.emotionState
+    audioEngine.setEmotionTone(savedEmotion.assistantEmotion)
+
     val savedMemories = memory.all()
     val effectiveSystemPrompt = buildString {
       append(namedPrompt)
+      append("\n\nCurrent mood setting: ")
+      append("user_feeling=${savedEmotion.userFeeling}, ")
+      append("assistant_emotion=${savedEmotion.assistantEmotion}, ")
+      append("emoji_intensity=${savedEmotion.emojiIntensity}.")
       if (savedMemories.isNotEmpty()) {
         append("\n\nUser ke baare me jo tumhe yaad hai:\n")
         savedMemories.forEach { entry ->
@@ -452,6 +461,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
           liveClient.sendToolResponse(id = call.id, name = call.name, result = result)
           if (call.name == "remember" || call.name == "forget") {
             _uiState.update { it.copy(memories = memory.all()) }
+          } else if (call.name == "set_emotion_state" && status == ToolCallStatus.SUCCESS) {
+            val nextEmotion = EmotionState.normalize(
+              userFeeling = call.args.optString("user_feeling", EmotionState.DEFAULT_USER_FEELING),
+              assistantEmotion = call.args.optString("assistant_emotion", EmotionState.DEFAULT_ASSISTANT_EMOTION),
+              emojiIntensity = call.args.optString("emoji_intensity", EmotionState.DEFAULT_EMOJI_INTENSITY),
+            )
+            audioEngine.setEmotionTone(nextEmotion.assistantEmotion)
+            _uiState.update { state ->
+              state.copy(
+                settings = state.settings.copy(emotionState = nextEmotion),
+              )
+            }
           }
           _uiState.update { state ->
             state.copy(
